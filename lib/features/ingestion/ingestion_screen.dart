@@ -301,7 +301,7 @@ class _IngestionScreenState extends ConsumerState<IngestionScreen> with SingleTi
     final openai = ref.read(openaiServiceProvider);
     final hasKey = await openai.hasApiKey();
     if (!hasKey) {
-      setState(() => _errorMessage = '请先在设置中配置 API Key（已为你预设小米 MiMo-V2.5）');
+      setState(() => _errorMessage = '请先在设置中配置 API Key（OpenAI 或 DeepSeek）');
       return;
     }
 

@@ -147,7 +147,6 @@ class FeedbackService {
       final result = await ai.chatCompletion(
         systemPrompt: systemPrompt,
         userContent: sb.toString(),
-        temperature: 0.3,
       );
       final jsonMatch = RegExp(r'\{[\s\S]*\}').firstMatch(result);
       if (jsonMatch == null) return null;

@@ -21,7 +21,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   final _customModelController = TextEditingController();
 
   String _selectedProviderId = 'openai';
-  String _selectedModel = 'gpt-4o-mini';
+  String _selectedModel = AIProviders.builtin.first.models.first;
   bool _useCustomModel = false;
   int _dailyGoal = 50;
   bool _isLoading = true;
@@ -50,11 +50,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
 
   Future<void> _loadSettings() async {
     try {
-      final openai = ref.read(openaiServiceProvider);
-      final key = await openai.getApiKey();
-      final model = await openai.getModel();
-      final baseUrl = await openai.getBaseUrl();
-      final providerId = await openai.getProviderId();
+      final config = await AIConfig.load();
       final stats = await ref.read(gamificationServiceProvider).getStats();
 
       // B站登录态 + 反馈数据
@@ -66,24 +62,11 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
 
       if (!mounted) return;
       setState(() {
-        _apiKeyController.text = key ?? '';
-        _baseUrlController.text = baseUrl;
-        _selectedProviderId = providerId;
+        _applyConfig(config);
         _dailyGoal = stats.dailyGoal;
         _sessdataController.text = sessdata ?? '';
         _pendingFeedbackCount = pendingCount;
         _promptRules = rules;
-
-        // 检查模型是否在当前厂商的预设列表中
-        final provider = AIProviders.getById(providerId);
-        if (provider != null && provider.models.contains(model)) {
-          _selectedModel = model;
-          _useCustomModel = false;
-        } else {
-          // 不在预设列表中，使用自定义模型
-          _useCustomModel = true;
-          _customModelController.text = model;
-        }
 
         _isLoading = false;
       });
@@ -99,40 +82,38 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     }
   }
 
-  /// 选择厂商时自动填充 base URL 和默认模型
-  void _onProviderChanged(String? providerId) {
-    if (providerId == null) return;
-    final provider = AIProviders.getById(providerId);
-    if (provider == null) return;
+  String? _savedHost;
 
-    setState(() {
-      _selectedProviderId = providerId;
-      // 自动填充 base URL（非自定义厂商）
-      if (provider.baseUrl.isNotEmpty) {
-        _baseUrlController.text = provider.baseUrl;
-      }
-      // 自动选择第一个模型
-      if (provider.models.isNotEmpty) {
-        _selectedModel = provider.models.first;
-        _useCustomModel = false;
-      } else {
-        _useCustomModel = true;
-      }
-    });
+  void _applyConfig(AIConfig config) {
+    _savedHost = Uri.tryParse(config.baseUrl)?.authority;
+    _selectedProviderId = config.provider;
+    _baseUrlController.text = config.baseUrl;
+    _apiKeyController.text = config.key;
+    _selectedModel = config.model;
+    _useCustomModel = !_currentProvider.models.contains(config.model);
+    _customModelController.text = _useCustomModel ? config.model : '';
+    _testSuccess = null;
+    _testError = null;
   }
+
+  Future<void> _onProviderChanged(String? id) async {
+    if (id == null || id == _selectedProviderId) return;
+    final config = await AIConfig.load(id);
+    if (mounted) setState(() => _applyConfig(config));
+  }
+
+  AIConfig get _formConfig => AIConfig(
+    _selectedProviderId,
+    _baseUrlController.text.trim(),
+    _useCustomModel ? _customModelController.text.trim() : _selectedModel,
+    _apiKeyController.text.trim(),
+  );
 
   Future<void> _saveSettings() async {
     setState(() => _isSaving = true);
-    final openai = ref.read(openaiServiceProvider);
-    await openai.setApiKey(_apiKeyController.text.trim());
-    await openai.setBaseUrl(_baseUrlController.text.trim());
-    await openai.setProviderId(_selectedProviderId);
-
-    final model = _useCustomModel
-        ? _customModelController.text.trim()
-        : _selectedModel;
-    await openai.setModel(model);
-
+    final config = _formConfig;
+    await config.save();
+    _savedHost = Uri.tryParse(config.baseUrl)?.authority;
     await ref.read(userStatsProvider.notifier).setDailyGoal(_dailyGoal);
     setState(() => _isSaving = false);
 
@@ -146,8 +127,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     }
   }
 
-  /// 连通测试：先保存当前表单配置（确保测试的就是正在编辑的配置），
-  /// 再用最小请求实际调用一次 AI 接口，展示模型回复与耗时。
   Future<void> _testConnection() async {
     setState(() {
       _isTesting = true;
@@ -156,19 +135,12 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     });
 
     final openai = ref.read(openaiServiceProvider);
-    await openai.setApiKey(_apiKeyController.text.trim());
-    await openai.setBaseUrl(_baseUrlController.text.trim());
-    await openai.setProviderId(_selectedProviderId);
-    await openai.setModel(
-      _useCustomModel ? _customModelController.text.trim() : _selectedModel,
-    );
-
     final stopwatch = Stopwatch()..start();
     try {
       final reply = await openai.chatCompletion(
         systemPrompt: '你是接口连通性测试助手',
         userContent: '连通测试，请只回复：OK',
-        temperature: 0,
+        config: _formConfig,
       );
       stopwatch.stop();
       final seconds = (stopwatch.elapsedMilliseconds / 1000).toStringAsFixed(1);
@@ -472,6 +444,13 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                     const SizedBox(height: 8),
                     TextField(
                       controller: _baseUrlController,
+                      readOnly: _selectedProviderId == 'deepseek',
+                      onChanged: (value) {
+                        if (_savedHost != null && Uri.tryParse(value.trim())?.authority != _savedHost) {
+                          _apiKeyController.clear();
+                          _savedHost = null;
+                        }
+                      },
                       decoration: InputDecoration(
                         hintText: 'https://api.example.com/v1',
                         hintStyle: const TextStyle(color: AppColors.textLight),
@@ -496,56 +475,40 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                       ),
                     ),
                     const SizedBox(height: 8),
-                    if (_currentProvider.models.isNotEmpty)
-                      Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 12),
-                        decoration: BoxDecoration(
-                          color: AppColors.surface,
-                          borderRadius: BorderRadius.circular(12),
-                        ),
-                        child: DropdownButtonHideUnderline(
-                          child: DropdownButton<String>(
-                            value: _useCustomModel ? '__custom__' : _selectedModel,
-                            isExpanded: true,
-                            items: [
-                              ..._currentProvider.models.map((m) => DropdownMenuItem(
-                                value: m,
-                                child: Text(m, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
-                              )),
-                              const DropdownMenuItem(
-                                value: '__custom__',
-                                child: Text('自定义模型...', style: TextStyle(fontSize: 15, color: AppColors.blue)),
-                              ),
-                            ],
-                            onChanged: (value) {
-                              if (value == '__custom__') {
-                                setState(() => _useCustomModel = true);
-                              } else if (value != null) {
-                                setState(() {
-                                  _selectedModel = value;
-                                  _useCustomModel = false;
-                                });
-                              }
-                            },
-                          ),
-                        ),
-                      )
-                    else
-                      // 自定义厂商没有预设模型，直接显示输入框
-                      TextField(
-                        controller: _customModelController,
-                        decoration: InputDecoration(
-                          hintText: '输入模型名称',
-                          hintStyle: const TextStyle(color: AppColors.textLight),
-                          filled: true,
-                          fillColor: AppColors.surface,
-                          border: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(12),
-                            borderSide: BorderSide.none,
-                          ),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                      decoration: BoxDecoration(
+                        color: AppColors.surface,
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: DropdownButtonHideUnderline(
+                        child: DropdownButton<String>(
+                          value: _useCustomModel ? '__custom__' : _selectedModel,
+                          isExpanded: true,
+                          items: [
+                            ..._currentProvider.models.map((m) => DropdownMenuItem(
+                              value: m,
+                              child: Text(m, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
+                            )),
+                            const DropdownMenuItem(
+                              value: '__custom__',
+                              child: Text('自定义模型...', style: TextStyle(fontSize: 15, color: AppColors.blue)),
+                            ),
+                          ],
+                          onChanged: (value) {
+                            if (value == '__custom__') {
+                              setState(() => _useCustomModel = true);
+                            } else if (value != null) {
+                              setState(() {
+                                _selectedModel = value;
+                                _useCustomModel = false;
+                              });
+                            }
+                          },
                         ),
                       ),
-                    if (_useCustomModel && _currentProvider.models.isNotEmpty) ...[
+                    ),
+                    if (_useCustomModel) ...[
                       const SizedBox(height: 8),
                       TextField(
                         controller: _customModelController,
