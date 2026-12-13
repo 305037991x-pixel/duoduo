@@ -17,7 +17,7 @@
 
 ### AI 拆题
 - 粘贴文本或分享内容到 APP，AI 自动生成题目
-- 支持多厂商 AI 接口（OpenAI 兼容协议）
+- 支持 OpenAI 和 DeepSeek，按材料中的有效考点出题，材料不足时少出题
 - 拍照识别文本，一键生成题包
 
 ### 游戏化系统
@@ -36,7 +36,7 @@
 | 状态管理 | Riverpod |
 | 本地存储 | SQLite (sqflite) + SharedPreferences |
 | 网络请求 | Dio |
-| AI 服务 | OpenAI 兼容 API（多厂商支持） |
+| AI 服务 | OpenAI / DeepSeek Responses API |
 | 动画 | flutter_animate |
 | 字体 | Google Fonts |
 | 分享接收 | receive_sharing_intent |
@@ -98,7 +98,7 @@ flutter build apk --release
 ### 配置 AI 接口
 
 在 APP 设置页面中配置：
-- API 地址（兼容 OpenAI 协议的任意接口）
+- OpenAI 可填写兼容服务的基础地址（Chat Completions）或完整的 /responses 地址。DeepSeek 使用官方地址，图片和文档请选择 Flash。
 - API Key
 - 模型名称
 
