@@ -1,957 +1,287 @@
 import 'package:flutter/material.dart';
-import 'package:flutter_animate/flutter_animate.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import '../../core/constants/app_colors.dart';
 import '../../core/providers/providers.dart';
 import '../../data/models/question.dart';
 import '../../data/models/question_type.dart';
-import '../../data/models/user_stats.dart';
-import '../../shared/widgets/duo_button.dart';
-import '../../shared/widgets/stats_widgets.dart';
+import '../../services/gateway_client.dart';
+import '../../services/quiz_grader.dart';
+import '../../services/telemetry_service.dart';
 import 'widgets/question_widgets.dart';
 
-class QuizScreen extends ConsumerStatefulWidget {
-  final String? deckId;
-  final List<Question>? questions;
-
-  const QuizScreen({super.key, this.deckId, this.questions});
-
-  @override
-  ConsumerState<QuizScreen> createState() => _QuizScreenState();
+void practice(BuildContext context, List<Question> questions) {
+  if (questions.isEmpty) return;
+  Navigator.push(context,
+      MaterialPageRoute(builder: (_) => QuizScreen(questions: questions)));
 }
 
-class _QuizScreenState extends ConsumerState<QuizScreen> {
-  List<Question> _questions = [];
-  int _currentIndex = 0;
-  String? _selectedAnswer;
-  bool _showResult = false;
-  bool _isLoading = true;
-  int _correctCount = 0;
-  bool _isComplete = false;
-  bool _outOfHearts = false;
-  bool _heartRestored = false;
-  int _xpGained = 0;
-  bool _isChecking = false; // AI 判题中
-  bool _isCorrectAnswer = false; // 缓存的判题结果
-  String? _essayFeedback; // 问答题点评
+class QuizScreen extends ConsumerStatefulWidget {
+  final List<Question> questions;
+  const QuizScreen({super.key, required this.questions});
+  @override
+  ConsumerState<QuizScreen> createState() => _Quiz();
+}
+
+class _Quiz extends ConsumerState<QuizScreen> {
+  late final queue = [...widget.questions];
+  int index = 0;
+  bool busy = false, pending = false;
+  String answer = '', feedback = '', logId = newId();
+  String? result, beforeOverride;
+  Question get q => queue[index];
+  bool get retry => index >= widget.questions.length;
+  bool get revealed => pending || result != null;
+  Future<void> save(String verdict, String method,
+      {bool override = false}) async {
+    if (busy) return;
+    setState(() => busy = true);
+    try {
+      await ref.read(databaseProvider).record(
+          q, verdict, method, retry ? 'retry' : 'review', logId,
+          override: override);
+      if (!mounted) return;
+      ref.read(deckOperationsProvider).refresh();
+      setState(() {
+        result = verdict;
+        pending = false;
+        if (!retry) {
+          if (verdict != 'correct') {
+            queue.add(Question.fromMap({
+              ...q.toMap(),
+              'last_result': verdict,
+              'repetitions': 0,
+              'wrong_count': q.wrongCount + 1,
+              'due_at':
+                  DateUtils.dateOnly(DateTime.now()).millisecondsSinceEpoch
+            }));
+          } else if (override) {
+            for (int i = queue.length - 1; i >= widget.questions.length; i--) {
+              if (queue[i].id == q.id) queue.removeAt(i);
+            }
+          }
+        }
+      });
+    } catch (_) {
+      if (mounted) message('记录保存失败，请重试');
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  void message(String text) =>
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
+  void submit() {
+    FocusScope.of(context).unfocus();
+    final grade = switch (q.type) {
+      QuestionType.essay => Grade.pendingSelfEval,
+      QuestionType.fillBlank =>
+        QuizGrader.gradeFillBlankLocal(answer, q.answer),
+      QuestionType.matching =>
+        QuizGrader.gradeMatching(QuizGrader.pairs(answer), q.answer)
+            ? Grade.correct
+            : Grade.wrong,
+      _ => answer == q.answer ? Grade.correct : Grade.wrong
+    };
+    if (grade == Grade.ambiguous || grade == Grade.pendingSelfEval) {
+      setState(() => pending = true);
+      return;
+    }
+    save(grade.name, 'local');
+  }
+
+  Future<void> judge() async {
+    setState(() => busy = true);
+    String comment = '';
+    final grade = await QuizGrader.judge(() async {
+      final r = await ref.read(gatewayProvider).judge({
+        'mode': q.type.value,
+        'question': q.content,
+        'reference_answer': q.answer,
+        'user_answer': answer,
+        'evidence_quote': q.evidenceQuote ?? ''
+      });
+      comment = r['feedback'] ?? '';
+      return r;
+    });
+    if (!mounted) return;
+    setState(() {
+      busy = false;
+      feedback = grade == Grade.pendingSelfEval ? '暂时无法点评，请对照参考答案自评。' : comment;
+    });
+    if (grade != Grade.pendingSelfEval) await save(grade.name, 'gateway');
+  }
+
+  void next() {
+    if (index == queue.length - 1) {
+      ref.read(deckOperationsProvider).flush();
+      Navigator.pop(context);
+      return;
+    }
+    setState(() {
+      index++;
+      answer = '';
+      pending = false;
+      result = null;
+      beforeOverride = null;
+      feedback = '';
+      logId = newId();
+    });
+  }
+
+  Future<void> actions() async {
+    final choice = await showModalBottomSheet<String>(
+        context: context,
+        builder: (ctx) => SafeArea(
+                child: ListView(shrinkWrap: true, children: [
+              if (beforeOverride != null && result == 'correct')
+                ListTile(
+                    title: const Text('撤销改判'),
+                    onTap: () => Navigator.pop(ctx, 'undo')),
+              if (result != null && result != 'correct')
+                ListTile(
+                    title: const Text('改判为正确'),
+                    onTap: () => Navigator.pop(ctx, 'override')),
+              ListTile(
+                  title: Text(q.isSuspended == 1 ? '恢复复习' : '移出复习'),
+                  onTap: () => Navigator.pop(ctx, 'suspend')),
+              const Divider(),
+              for (final reason in TelemetryService.feedbackReasons)
+                ListTile(
+                    title: Text('标错 · $reason'),
+                    onTap: () => Navigator.pop(ctx, reason))
+            ])));
+    if (!mounted || choice == null) return;
+    if (choice == 'override') {
+      beforeOverride = result;
+      await save('correct', 'manual', override: true);
+      return;
+    }
+    if (choice == 'undo') {
+      await save(beforeOverride!, 'manual', override: true);
+      if (result != 'correct') beforeOverride = null;
+      return;
+    }
+    if (choice == 'suspend') {
+      final item = q;
+      final ops = ref.read(deckOperationsProvider);
+      final messenger = ScaffoldMessenger.of(context);
+      final remove = item.isSuspended == 0;
+      await ops.db.suspend(item.id, remove);
+      ops.refresh();
+      if (!mounted) return;
+      messenger.showSnackBar(SnackBar(
+          content: Text(remove ? '已移出复习' : '已恢复复习'),
+          action: SnackBarAction(
+              label: '撤销',
+              onPressed: () async {
+                await ops.db.suspend(item.id, !remove);
+                ops.refresh();
+              })));
+      if (remove) {
+        for (int i = queue.length - 1; i > index; i--) {
+          if (queue[i].id == item.id) queue.removeAt(i);
+        }
+        next();
+      }
+      return;
+    }
+    await ref.read(feedbackServiceProvider).submit(question: q, reason: choice);
+    if (mounted) message('已记录反馈');
+  }
 
   @override
-  void initState() {
-    super.initState();
-    _loadQuestions();
-  }
-
-  Future<void> _loadQuestions() async {
-    // 随机模式直接传入题目
-    if (widget.questions != null) {
-      setState(() {
-        _questions = widget.questions!;
-        _isLoading = false;
-      });
-      return;
-    }
-    if (widget.deckId == null) {
-      setState(() => _isLoading = false);
-      return;
-    }
-    final db = ref.read(databaseProvider);
-    final questions = await db.getQuestionsByDeck(widget.deckId!);
-    setState(() {
-      _questions = questions;
-      _isLoading = false;
-    });
-  }
-
-  Future<void> _checkAnswer() async {
-    if (_selectedAnswer == null || _selectedAnswer!.trim().isEmpty) return;
-
-    final question = _questions[_currentIndex];
-
-    // 问答题：AI 对错+点评
-    if (question.type == QuestionType.essay) {
-      setState(() => _isChecking = true);
-      try {
-        final aiService = ref.read(openaiServiceProvider);
-        final hasKey = await aiService.hasApiKey();
-        if (hasKey) {
-          final result = await aiService.judgeEssayAnswer(
-            question: question.content,
-            userAnswer: _selectedAnswer!,
-            referenceAnswer: question.answer,
-          );
-          _isCorrectAnswer = result['correct'] as bool;
-          _essayFeedback = result['feedback'] as String?;
-        } else {
-          // 无key时本地简单包含判断
-          _isCorrectAnswer = _selectedAnswer!.trim().length >= 10;
-          _essayFeedback = '未配置AI，答案已记录，请对照参考答案自评。';
-        }
-      } catch (_) {
-        _isCorrectAnswer = false;
-        _essayFeedback = 'AI判分暂不可用，请对照参考答案自评。';
-      }
-      setState(() => _isChecking = false);
-    } else {
-      // 先做本地判断
-      var isCorrect = _checkCorrect(question, _selectedAnswer!);
-
-      // 填空题本地不匹配时，调用 AI 判断语义是否等价
-      if (!isCorrect && question.type == QuestionType.fillBlank) {
-        setState(() => _isChecking = true);
-        try {
-          final aiService = ref.read(openaiServiceProvider);
-          final hasKey = await aiService.hasApiKey();
-          if (hasKey) {
-            isCorrect = await aiService.judgeFillBlankAnswer(
-              question: question.content,
-              userAnswer: _selectedAnswer!,
-              correctAnswer: question.answer,
-            );
-          }
-        } catch (_) {
-          // AI 判题失败，保持本地判断结果
-        }
-        setState(() => _isChecking = false);
-      }
-
-      _isCorrectAnswer = isCorrect;
-    }
-
-    // 记录每日打卡
-    final gameService = ref.read(gamificationServiceProvider);
-    await gameService.recordCheckIn();
-
-    final isCorrect = _isCorrectAnswer;
-    if (isCorrect) {
-      _correctCount++;
-      _xpGained += 10;
-      await ref.read(userStatsProvider.notifier).onCorrect();
-      await gameService.incrementTotalCorrect();
-    } else {
-      await ref.read(userStatsProvider.notifier).onWrong();
-    }
-
-    setState(() {
-      _showResult = true;
-    });
-
-    // 心数耗尽时，延迟1.5秒后跳转到“心数用完”页面
-    if (!isCorrect) {
-      final stats = ref.read(userStatsProvider).value;
-      if (stats != null && stats.hearts <= 0) {
-        await Future.delayed(const Duration(milliseconds: 1500));
-        setState(() => _outOfHearts = true);
-      }
-    }
-  }
-
-  bool _checkCorrect(Question question, String answer) {
-    switch (question.type) {
-      case QuestionType.multipleChoice:
-      case QuestionType.trueFalse:
-        return answer.trim() == question.answer.trim();
-      case QuestionType.fillBlank:
-        return answer.trim().toLowerCase() == question.answer.trim().toLowerCase();
-      case QuestionType.matching:
-      case QuestionType.ordering:
-        normalize(String s) => s.split('|').map((e) => e.trim()).join('|');
-        return normalize(answer) == normalize(question.answer);
-      case QuestionType.essay:
-        return false; // 问答题走AI判分，不进本地
-    }
-  }
-
-  void _nextQuestion() {
-    if (_currentIndex < _questions.length - 1) {
-      setState(() {
-        _currentIndex++;
-        _selectedAnswer = null;
-        _showResult = false;
-        _isCorrectAnswer = false;
-        _isChecking = false;
-        _essayFeedback = null;
-      });
-    } else {
-      // 完成
-      _finishQuiz();
-    }
-  }
-
-  Future<void> _finishQuiz() async {
-    final allCorrect = _correctCount == _questions.length;
-    final statsBefore = ref.read(userStatsProvider).value;
-    await ref.read(userStatsProvider.notifier).onDeckComplete(allCorrect: allCorrect);
-    final statsAfter = ref.read(userStatsProvider).value;
-
-    // 计算总 XP（含连续天数奖励）
-    final bonus = allCorrect ? 100 : 50;
-    final streakBonus = (statsAfter?.streak ?? 0) * 5;
-    _xpGained += bonus + streakBonus;
-
-    // 完美完成恢复一颗心
-    if (allCorrect) {
-      await ref.read(userStatsProvider.notifier).onPerfectQuiz();
-      await ref.read(gamificationServiceProvider).incrementPerfectCount();
-      _heartRestored = true;
-    }
-
-    // 仅知识点模式（有 deckId）才保存学习记录
-    if (widget.deckId != null) {
-      await ref.read(deckOperationsProvider).saveStudyRecord(
-            widget.deckId!,
-            _correctCount,
-            _questions.length,
-          );
-    }
-    setState(() => _isComplete = true);
-
-    // 检查新解锁的成就
-    if (statsBefore != null && statsAfter != null) {
-      _checkAchievements(statsBefore, statsAfter);
-    }
-  }
-
-  void _checkAchievements(UserStats before, UserStats after) {
-    final newAchievements = <String>[];
-    // 连续天数
-    if (before.streak < 3 && after.streak >= 3) newAchievements.add('连续3天');
-    if (before.streak < 7 && after.streak >= 7) newAchievements.add('连续7天');
-    if (before.streak < 30 && after.streak >= 30) newAchievements.add('连续30天');
-    if (before.streak < 100 && after.streak >= 100) newAchievements.add('连续100天');
-    // XP
-    if (before.xp < 100 && after.xp >= 100) newAchievements.add('初心者');
-    if (before.xp < 500 && after.xp >= 500) newAchievements.add('积少成多');
-    if (before.xp < 1000 && after.xp >= 1000) newAchievements.add('知识富翁');
-    if (before.xp < 2000 && after.xp >= 2000) newAchievements.add('勤学者');
-    if (before.xp < 5000 && after.xp >= 5000) newAchievements.add('学霸');
-    if (newAchievements.isNotEmpty && mounted) {
-      Future.delayed(const Duration(milliseconds: 500), () {
-        if (!mounted) return;
-        showDialog(
-          context: context,
-          builder: (_) => AlertDialog(
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-            content: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                const Icon(Icons.emoji_events, size: 64, color: AppColors.gold),
-                const SizedBox(height: 12),
-                const Text(
-                  '成就解锁！',
-                  style: TextStyle(fontSize: 24, fontWeight: FontWeight.w800, color: AppColors.gold),
-                ),
-                const SizedBox(height: 16),
-                ...newAchievements.map((a) => Padding(
-                  padding: const EdgeInsets.only(bottom: 8),
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      const Icon(Icons.star, color: AppColors.gold, size: 20),
-                      const SizedBox(width: 6),
-                      Text(a, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
-                    ],
-                  ),
-                )),
-              ],
-            ),
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return Scaffold(
+        appBar: AppBar(
+            title: Text('${index + 1} / ${queue.length}'),
             actions: [
               TextButton(
-                onPressed: () => Navigator.of(context).pop(),
-                child: const Text('太棒了', style: TextStyle(fontWeight: FontWeight.w700)),
-              ),
+                  onPressed: busy ? null : actions,
+                  child: const Text('标错 / 改判'))
             ],
-          ),
-        );
-      });
-    }
-  }
-
-  /// 反馈「这题不行」：原因+备注入库，供AI后台提炼并优化出题提示词
-  void _showFeedbackSheet(Question question) {
-    const reasons = [
-      '题目内容有误',
-      '答案有误',
-      '解析有误',
-      '表述含糊/有歧义',
-      '考了上下文逻辑或感情',
-      '超出材料范围',
-      '重复/无意义',
-      '其他',
-    ];
-    String? reason;
-    final commentController = TextEditingController();
-    showModalBottomSheet(
-      context: context,
-      isScrollControlled: true,
-      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
-      builder: (sheetContext) => StatefulBuilder(
-        builder: (sheetContext, setSheetState) => Padding(
-          padding: EdgeInsets.only(bottom: MediaQuery.of(sheetContext).viewInsets.bottom),
-          child: SafeArea(
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
+            bottom: PreferredSize(
+                preferredSize: const Size.fromHeight(6),
+                child: LinearProgressIndicator(
+                    value: (index + 1) / queue.length, minHeight: 6))),
+        body: SafeArea(
+            child: ListView(
+                key: ValueKey(index),
+                padding: const EdgeInsets.all(20),
                 children: [
-                  Row(children: [
-                    const Icon(Icons.flag, color: AppColors.gold, size: 20),
-                    const SizedBox(width: 8),
-                    const Expanded(
-                      child: Text('这道题哪里不行？', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800, color: AppColors.textPrimary)),
-                    ),
-                    IconButton(
-                      icon: const Icon(Icons.close, size: 20, color: AppColors.textSecondary),
-                      onPressed: () => Navigator.pop(sheetContext),
-                    ),
-                  ]),
-                  Text(
-                    question.content,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontSize: 13, color: AppColors.textSecondary),
-                  ),
-                  const SizedBox(height: 12),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: reasons.map((r) {
-                      final isSelected = reason == r;
-                      return GestureDetector(
-                        onTap: () => setSheetState(() => reason = r),
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                          decoration: BoxDecoration(
-                            color: isSelected ? AppColors.green : AppColors.surface,
-                            borderRadius: BorderRadius.circular(12),
-                            border: Border.all(color: isSelected ? AppColors.green : AppColors.border, width: 1.5),
-                          ),
-                          child: Text(
-                            r,
-                            style: TextStyle(
-                              fontSize: 13,
-                              fontWeight: FontWeight.w700,
-                              color: isSelected ? Colors.white : AppColors.textSecondary,
-                            ),
-                          ),
-                        ),
-                      );
-                    }).toList(),
-                  ),
-                  const SizedBox(height: 12),
-                  TextField(
-                    controller: commentController,
-                    maxLines: 2,
-                    decoration: InputDecoration(
-                      hintText: '补充说明（可选），如：答案和解析对不上 / 这题考的是原文感情不是知识点',
-                      hintStyle: const TextStyle(fontSize: 13, color: AppColors.textLight),
-                      filled: true,
-                      fillColor: AppColors.surface,
-                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide.none),
-                    ),
-                  ),
-                  const SizedBox(height: 16),
-                  DuoButton(
-                    label: '提交反馈',
-                    color: AppColors.green,
-                    width: double.infinity,
-                    height: 48,
-                    icon: Icons.send,
-                    enabled: reason != null,
-                    onPressed: () async {
-                      final selectedReason = reason!;
-                      final comment = commentController.text.trim();
-                      Navigator.pop(sheetContext);
-                      try {
-                        await ref.read(feedbackServiceProvider).submit(
-                              question: question,
-                              reason: selectedReason,
-                              comment: comment,
-                            );
-                        if (mounted) {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(content: Text('已记录反馈，AI会据此优化出题提示词'), backgroundColor: AppColors.green),
-                          );
-                        }
-                      } catch (_) {
-                        if (mounted) {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(content: Text('反馈保存失败，请重试'), backgroundColor: AppColors.red),
-                          );
-                        }
-                      }
-                    },
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    if (_isLoading) {
-      return const Scaffold(
-        body: Center(child: CircularProgressIndicator(color: AppColors.green)),
-      );
-    }
-
-    if (_questions.isEmpty) {
-      return Scaffold(
-        appBar: AppBar(title: const Text('答题')),
-        body: const Center(child: Text('此题包暂无题目')),
-      );
-    }
-
-    if (_outOfHearts) {
-      return _buildOutOfHeartsScreen();
-    }
-
-    if (_isComplete) {
-      return _buildResultScreen();
-    }
-
-    final stats = ref.watch(userStatsProvider);
-    final question = _questions[_currentIndex];
-    final isCorrect = _showResult && _isCorrectAnswer;
-
-    return Scaffold(
-      body: SafeArea(
-        child: Column(
-          children: [
-            // 进度条
-            stats.when(
-              data: (s) => QuizProgressBar(
-                progress: (_currentIndex + 1) / _questions.length,
-                hearts: s.hearts,
-              ),
-              loading: () => const SizedBox(height: 40),
-              error: (_, __) => const SizedBox(height: 40),
-            ),
-            // 题目内容
-            Expanded(
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.all(16),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    // 题型标签 + 反馈入口
-                    Row(children: [
-                      Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                        decoration: BoxDecoration(
-                          color: AppColors.surface,
-                          borderRadius: BorderRadius.circular(8),
-                        ),
-                        child: Text(
-                          question.type.label,
-                          style: const TextStyle(
-                            fontSize: 13,
-                            fontWeight: FontWeight.w700,
-                            color: AppColors.textSecondary,
-                          ),
-                        ),
-                      ),
-                      const Spacer(),
-                      TextButton.icon(
-                        onPressed: () => _showFeedbackSheet(question),
-                        icon: const Icon(
-                          Icons.flag_outlined,
-                          size: 16,
-                          color: AppColors.textSecondary,
-                        ),
-                        label: const Text('反馈', style: TextStyle(fontSize: 12, color: AppColors.textSecondary)),
-                        style: TextButton.styleFrom(
-                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                          minimumSize: Size.zero,
-                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                        ),
-                      ),
-                    ]),
-                    const SizedBox(height: 16),
-                    // 题干
-                    Text(
-                      question.type == QuestionType.fillBlank
-                          ? '填入正确答案'
-                          : question.content,
-                      style: const TextStyle(
-                        fontSize: 22,
-                        fontWeight: FontWeight.w800,
-                        color: AppColors.textPrimary,
-                      ),
-                    ),
-                    const SizedBox(height: 24),
-                    // 答题区
-                    QuestionWidget(
-                      question: question,
-                      showResult: _showResult,
-                      selectedAnswer: _selectedAnswer,
-                      isCorrect: _isCorrectAnswer,
-                      feedback: _essayFeedback,
-                      onAnswerSelected: (answer) {
-                        setState(() => _selectedAnswer = answer);
-                      },
-                    ),
-                    // 解析（问答题已在EssayWidget内展示点评，此处不重复）
-                    if (_showResult && question.type != QuestionType.essay && question.explanation != null) ...[
-                      const SizedBox(height: 16),
-                      Container(
+              Text('${retry ? '本轮重练 · ' : ''}${q.type.label}',
+                  style: TextStyle(
+                      color: colors.primary, fontWeight: FontWeight.bold)),
+              const SizedBox(height: 12),
+              Text(q.content,
+                  style: Theme.of(context)
+                      .textTheme
+                      .titleLarge
+                      ?.copyWith(height: 1.45, fontWeight: FontWeight.bold)),
+              const SizedBox(height: 22),
+              IgnorePointer(
+                  ignoring: busy || revealed,
+                  child: QuestionWidget(
+                      key: ValueKey(q.id),
+                      question: q,
+                      showResult: revealed,
+                      selectedAnswer: answer,
+                      onAnswerSelected: (v) => setState(() => answer = v))),
+              const SizedBox(height: 18),
+              if (revealed) ...[
+                Card(
+                    child: Padding(
                         padding: const EdgeInsets.all(16),
-                        decoration: BoxDecoration(
-                          color: AppColors.surface,
-                          borderRadius: BorderRadius.circular(12),
-                        ),
                         child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Row(
-                              children: [
-                                Icon(
-                                  isCorrect ? Icons.lightbulb : Icons.info,
-                                  size: 18,
-                                  color: isCorrect ? AppColors.green : AppColors.blue,
-                                ),
-                                const SizedBox(width: 6),
-                                Text(
-                                  '解析',
-                                  style: TextStyle(
-                                    fontSize: 14,
-                                    fontWeight: FontWeight.w800,
-                                    color: isCorrect ? AppColors.green : AppColors.blue,
-                                  ),
-                                ),
-                              ],
-                            ),
-                            const SizedBox(height: 8),
-                            Text(
-                              question.explanation!,
-                              style: const TextStyle(
-                                fontSize: 15,
-                                color: AppColors.textSecondary,
-                                height: 1.5,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ],
-                ),
-              ),
-            ),
-            // 底部操作区
-            _buildBottomBar(isCorrect),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildBottomBar(bool isCorrect) {
-    if (_isChecking) {
-      return Container(
-        padding: const EdgeInsets.all(16),
-        decoration: const BoxDecoration(
-          color: Colors.white,
-          border: Border(top: BorderSide(color: AppColors.border, width: 2)),
-        ),
-        child: const SafeArea(
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              SizedBox(
-                width: 20,
-                height: 20,
-                child: CircularProgressIndicator(
-                  strokeWidth: 2.5,
-                  color: AppColors.green,
-                ),
-              ),
-              SizedBox(width: 12),
-              Text(
-                'AI 判题中...',
-                style: TextStyle(
-                  fontSize: 16,
-                  fontWeight: FontWeight.w700,
-                  color: AppColors.green,
-                ),
-              ),
-            ],
-          ),
-        ),
-      );
-    }
-
-    if (!_showResult) {
-      return Container(
-        padding: const EdgeInsets.all(16),
-        decoration: const BoxDecoration(
-          color: Colors.white,
-          border: Border(top: BorderSide(color: AppColors.border, width: 2)),
-        ),
-        child: SafeArea(
-          child: DuoButton(
-            label: '检查',
-            color: AppColors.green,
-            enabled: _selectedAnswer != null && !_isChecking,
-            width: double.infinity,
-            onPressed: _checkAnswer,
-          ),
-        ),
-      );
-    }
-
-    return Container(
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: isCorrect ? AppColors.greenLight : AppColors.redLight,
-        border: Border(
-          top: BorderSide(
-            color: isCorrect ? AppColors.green : AppColors.red,
-            width: 2,
-          ),
-        ),
-      ),
-      child: SafeArea(
-        child: Row(
-          children: [
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    isCorrect ? '答对了！' : '答错了',
-                    style: TextStyle(
-                      fontSize: 20,
-                      fontWeight: FontWeight.w800,
-                      color: isCorrect ? AppColors.greenDark : AppColors.redDark,
-                    ),
-                  ),
-                  if (isCorrect)
-                    const Text(
-                      '+10 XP',
-                      style: TextStyle(
-                        fontSize: 14,
-                        fontWeight: FontWeight.w700,
-                        color: AppColors.gold,
-                      ),
-                    )
-                  else ...[
-                    const Text(
-                      '-1 ❤',
-                      style: TextStyle(
-                        fontSize: 14,
-                        fontWeight: FontWeight.w700,
-                        color: AppColors.heartRed,
-                      ),
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      '正确答案: ${_questions[_currentIndex].answer}',
-                      style: const TextStyle(
-                        fontSize: 14,
-                        fontWeight: FontWeight.w600,
-                        color: AppColors.redDark,
-                      ),
-                    ),
-                  ],
-                ],
-              ),
-            ),
-            const SizedBox(width: 16),
-            DuoButton(
-              label: _currentIndex < _questions.length - 1 ? '继续' : '完成',
-              color: isCorrect ? AppColors.green : AppColors.red,
-              width: 140,
-              height: 56,
-              fontSize: 18,
-              onPressed: _nextQuestion,
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildOutOfHeartsScreen() {
-    return Scaffold(
-      body: SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Container(
-                width: 120,
-                height: 120,
-                decoration: const BoxDecoration(
-                  color: AppColors.heartRed,
-                  shape: BoxShape.circle,
-                ),
-                child: const Icon(
-                  Icons.favorite_border,
-                  size: 60,
-                  color: Colors.white,
-                ),
-              ).animate().scale(duration: 500.ms),
-              const SizedBox(height: 24),
-              const Text(
-                '心数用完了！',
-                style: TextStyle(
-                  fontSize: 28,
-                  fontWeight: FontWeight.w800,
-                  color: AppColors.heartRed,
-                ),
-              ),
-              const SizedBox(height: 8),
-              Text(
-                '答对 $_correctCount / ${_questions.length} 题',
-                style: const TextStyle(
-                  fontSize: 16,
-                  fontWeight: FontWeight.w600,
-                  color: AppColors.textSecondary,
-                ),
-              ),
-              const SizedBox(height: 16),
-              Container(
-                padding: const EdgeInsets.all(16),
-                decoration: BoxDecoration(
-                  color: AppColors.greenLight,
-                  borderRadius: BorderRadius.circular(16),
-                ),
-                child: const Row(
-                  children: [
-                    Icon(Icons.lightbulb, color: AppColors.green, size: 20),
-                    SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        '完美完成一个单元可恢复1颗心',
-                        style: TextStyle(
-                          fontSize: 14,
-                          fontWeight: FontWeight.w600,
-                          color: AppColors.greenDark,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 32),
-              DuoButton(
-                label: '返回',
-                color: AppColors.blue,
-                width: double.infinity,
-                onPressed: () => Navigator.of(context).pop(false),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildResultScreen() {
-    final accuracy = _questions.isNotEmpty ? _correctCount / _questions.length : 0.0;
-    final allCorrect = _correctCount == _questions.length;
-    final stats = ref.watch(userStatsProvider).value;
-    final streakBonus = (stats?.streak ?? 0) * 5;
-
-    return Scaffold(
-      body: SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              // 结果图标
-              Container(
-                width: 120,
-                height: 120,
-                decoration: BoxDecoration(
-                  color: allCorrect ? AppColors.gold : AppColors.green,
-                  shape: BoxShape.circle,
-                ),
-                child: Icon(
-                  allCorrect ? Icons.emoji_events : Icons.check_circle,
-                  size: 60,
-                  color: Colors.white,
-                ),
-              ).animate().scale(duration: 500.ms),
-              const SizedBox(height: 24),
-              Text(
-                allCorrect ? '完美！' : '完成！',
-                style: TextStyle(
-                  fontSize: 32,
-                  fontWeight: FontWeight.w800,
-                  color: allCorrect ? AppColors.gold : AppColors.green,
-                ),
-              ),
-              const SizedBox(height: 8),
-              Text(
-                '答对 $_correctCount / ${_questions.length} 题',
-                style: const TextStyle(
-                  fontSize: 18,
-                  fontWeight: FontWeight.w600,
-                  color: AppColors.textSecondary,
-                ),
-              ),
-              const SizedBox(height: 24),
-              // XP 明细
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.all(16),
-                decoration: BoxDecoration(
-                  color: AppColors.surface,
-                  borderRadius: BorderRadius.circular(16),
-                ),
-                child: Column(
-                  children: [
-                    _xpRow('答对题数', '+${_correctCount * 10} XP'),
-                    _xpRow('完成奖励', '+${allCorrect ? 100 : 50} XP'),
-                    if (streakBonus > 0)
-                      _xpRow('连续${stats?.streak ?? 0}天奖励', '+$streakBonus XP'),
-                    const Divider(height: 16),
-                    _xpRow('总计', '$_xpGained XP', isBold: true),
-                  ],
-                ),
-              ),
-              if (_heartRestored) ...[
-                const SizedBox(height: 12),
-                Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: AppColors.heartRed.withValues(alpha: 0.1),
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  child: const Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      Icon(Icons.favorite, color: AppColors.heartRed, size: 20),
-                      SizedBox(width: 6),
-                      Text(
-                        '完美通关，恢复1颗心！',
-                        style: TextStyle(
-                          fontSize: 15,
-                          fontWeight: FontWeight.w700,
-                          color: AppColors.heartRed,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-              const SizedBox(height: 24),
-              // 统计卡片
-              Row(
-                children: [
-                  _ResultCard(
-                    icon: Icons.star,
-                    color: AppColors.gold,
-                    label: '总 XP',
-                    value: '+$_xpGained',
-                  ),
-                  const SizedBox(width: 12),
-                  _ResultCard(
-                    icon: Icons.check_circle,
-                    color: AppColors.green,
-                    label: '正确率',
-                    value: '${(accuracy * 100).round()}%',
-                  ),
-                ],
-              ),
-              const SizedBox(height: 32),
-              DuoButton(
-                label: '返回',
-                color: AppColors.blue,
-                width: double.infinity,
-                onPressed: () => Navigator.of(context).pop(true),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _xpRow(String label, String value, {bool isBold = false}) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 3),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-        children: [
-          Text(
-            label,
-            style: TextStyle(
-              fontSize: 14,
-              fontWeight: isBold ? FontWeight.w800 : FontWeight.w500,
-              color: isBold ? AppColors.textPrimary : AppColors.textSecondary,
-            ),
-          ),
-          Text(
-            value,
-            style: TextStyle(
-              fontSize: 14,
-              fontWeight: isBold ? FontWeight.w800 : FontWeight.w600,
-              color: isBold ? AppColors.green : AppColors.textPrimary,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _ResultCard extends StatelessWidget {
-  final IconData icon;
-  final Color color;
-  final String label;
-  final String value;
-
-  const _ResultCard({
-    required this.icon,
-    required this.color,
-    required this.label,
-    required this.value,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return Expanded(
-      child: Container(
-        padding: const EdgeInsets.all(16),
-        decoration: BoxDecoration(
-          color: color.withValues(alpha: 0.1),
-          borderRadius: BorderRadius.circular(16),
-          border: Border.all(color: color.withValues(alpha: 0.3), width: 2),
-        ),
-        child: Column(
-          children: [
-            Icon(icon, color: color, size: 28),
-            const SizedBox(height: 8),
-            Text(
-              value,
-              style: TextStyle(
-                fontSize: 24,
-                fontWeight: FontWeight.w800,
-                color: color,
-              ),
-            ),
-            const SizedBox(height: 4),
-            Text(
-              label,
-              style: const TextStyle(
-                fontSize: 14,
-                fontWeight: FontWeight.w600,
-                color: AppColors.textSecondary,
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                  pending
+                                      ? '对照答案自评'
+                                      : result == 'correct'
+                                          ? '答对了'
+                                          : result == 'partial'
+                                              ? '还没答全'
+                                              : '再练一次',
+                                  style:
+                                      Theme.of(context).textTheme.titleMedium),
+                              Text('参考答案  ${q.answer}'),
+                              if (feedback.isNotEmpty) Text(feedback),
+                              if (q.explanation != null) Text(q.explanation!),
+                              if (q.evidenceQuote?.isNotEmpty == true) ...[
+                                const Divider(),
+                                Text('原文依据 · ${q.chapterTitle ?? ''}'),
+                                SelectableText(q.evidenceQuote!,
+                                    style: TextStyle(
+                                        backgroundColor:
+                                            colors.primaryContainer,
+                                        color: colors.onPrimaryContainer,
+                                        height: 1.6))
+                              ]
+                            ]))),
+                if (pending) ...[
+                  Wrap(spacing: 6, runSpacing: 8, children: [
+                    for (final e in {
+                      'correct': '已掌握',
+                      'partial': '不完整',
+                      'wrong': '没记住'
+                    }.entries)
+                      FilledButton.tonal(
+                          onPressed: busy ? null : () => save(e.key, 'self'),
+                          child: Text(e.value))
+                  ]),
+                  if (answer.length <= GatewayClient.maxAnswerLength)
+                    TextButton(
+                        onPressed: busy ? null : judge,
+                        child: const Text('请网关 AI 点评'))
+                ] else
+                  FilledButton(
+                      onPressed: busy ? null : next,
+                      child: Text(index == queue.length - 1 ? '完成' : '下一题'))
+              ] else
+                FilledButton(
+                    onPressed: busy || answer.trim().isEmpty ? null : submit,
+                    child: const Text('提交答案')),
+              if (busy) const LinearProgressIndicator()
+            ])));
   }
 }

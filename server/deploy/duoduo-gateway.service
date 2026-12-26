@@ -1,0 +1,21 @@
+[Unit]
+Description=Duoduo quiz gateway
+After=network-online.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+StateDirectory=duoduo-gateway
+StateDirectoryMode=0700
+UMask=0077
+WorkingDirectory=/opt/duoduo-gateway
+EnvironmentFile=/etc/duoduo-gateway/gateway.env
+Environment=TELEMETRY_DB=/var/lib/duoduo-gateway/telemetry.sqlite3
+ExecStart=/usr/bin/python3 -B /opt/duoduo-gateway/gateway.py
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+
+[Install]
+WantedBy=multi-user.target

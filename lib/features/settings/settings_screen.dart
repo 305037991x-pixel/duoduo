@@ -1,966 +1,217 @@
+import 'dart:convert';
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import '../../core/constants/app_colors.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import '../../core/providers/providers.dart';
-import '../../services/bilibili_service.dart';
-import '../../services/feedback_service.dart';
+import '../../services/gateway_client.dart';
 import '../../services/openai_service.dart';
-import '../../shared/widgets/duo_button.dart';
 import 'qr_login_dialog.dart';
 
 class SettingsScreen extends ConsumerStatefulWidget {
   const SettingsScreen({super.key});
-
   @override
-  ConsumerState<SettingsScreen> createState() => _SettingsScreenState();
+  ConsumerState<SettingsScreen> createState() => _Settings();
 }
 
-class _SettingsScreenState extends ConsumerState<SettingsScreen> {
-  final _apiKeyController = TextEditingController();
-  final _baseUrlController = TextEditingController();
-  final _customModelController = TextEditingController();
-
-  String _selectedProviderId = 'openai';
-  String _selectedModel = AIProviders.builtin.first.models.first;
-  bool _useCustomModel = false;
-  int _dailyGoal = 50;
-  bool _isLoading = true;
-  bool _isSaving = false;
-
-  // B站登录态
-  final _sessdataController = TextEditingController();
-  BiliLoginStatus? _biliStatus;
-  bool _biliChecking = false;
-
-  // 题目反馈
-  int _pendingFeedbackCount = 0;
-  List<String> _promptRules = [];
-  bool _isOptimizing = false;
-
-  // 连通测试状态
-  bool _isTesting = false;
-  String? _testSuccess;
-  String? _testError;
-
+class _Settings extends ConsumerState<SettingsScreen> {
+  final url = TextEditingController(),
+      token = TextEditingController(),
+      base = TextEditingController(),
+      model = TextEditingController(),
+      key = TextEditingController();
+  bool direct = false, ready = false, busy = false;
+  String provider = '', status = '';
   @override
   void initState() {
     super.initState();
-    _loadSettings();
-  }
-
-  Future<void> _loadSettings() async {
-    try {
-      final config = await AIConfig.load();
-      final stats = await ref.read(gamificationServiceProvider).getStats();
-
-      // B站登录态 + 反馈数据
-      final bili = ref.read(bilibiliServiceProvider);
-      final sessdata = await bili.getSessdata();
-      final feedback = ref.read(feedbackServiceProvider);
-      final pendingCount = await feedback.countPending();
-      final rules = await FeedbackService.getPromptRules();
-
-      if (!mounted) return;
-      setState(() {
-        _applyConfig(config);
-        _dailyGoal = stats.dailyGoal;
-        _sessdataController.text = sessdata ?? '';
-        _pendingFeedbackCount = pendingCount;
-        _promptRules = rules;
-
-        _isLoading = false;
-      });
-    } catch (e) {
-      // 加载失败也要进入界面，决不能卡在加载圈
-      if (mounted) {
-        setState(() => _isLoading = false);
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-          content: Text('部分设置加载失败：$e'),
-          backgroundColor: AppColors.red,
-        ));
-      }
-    }
-  }
-
-  String? _savedHost;
-
-  void _applyConfig(AIConfig config) {
-    _savedHost = Uri.tryParse(config.baseUrl)?.authority;
-    _selectedProviderId = config.provider;
-    _baseUrlController.text = config.baseUrl;
-    _apiKeyController.text = config.key;
-    _selectedModel = config.model;
-    _useCustomModel = !_currentProvider.models.contains(config.model);
-    _customModelController.text = _useCustomModel ? config.model : '';
-    _testSuccess = null;
-    _testError = null;
-  }
-
-  Future<void> _onProviderChanged(String? id) async {
-    if (id == null || id == _selectedProviderId) return;
-    final config = await AIConfig.load(id);
-    if (mounted) setState(() => _applyConfig(config));
-  }
-
-  AIConfig get _formConfig => AIConfig(
-    _selectedProviderId,
-    _baseUrlController.text.trim(),
-    _useCustomModel ? _customModelController.text.trim() : _selectedModel,
-    _apiKeyController.text.trim(),
-  );
-
-  Future<void> _saveSettings() async {
-    setState(() => _isSaving = true);
-    final config = _formConfig;
-    await config.save();
-    _savedHost = Uri.tryParse(config.baseUrl)?.authority;
-    await ref.read(userStatsProvider.notifier).setDailyGoal(_dailyGoal);
-    setState(() => _isSaving = false);
-
-    if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('设置已保存'),
-          backgroundColor: AppColors.green,
-        ),
-      );
-    }
-  }
-
-  Future<void> _testConnection() async {
-    setState(() {
-      _isTesting = true;
-      _testSuccess = null;
-      _testError = null;
-    });
-
-    final openai = ref.read(openaiServiceProvider);
-    final stopwatch = Stopwatch()..start();
-    try {
-      final reply = await openai.chatCompletion(
-        systemPrompt: '你是接口连通性测试助手',
-        userContent: '连通测试，请只回复：OK',
-        config: _formConfig,
-      );
-      stopwatch.stop();
-      final seconds = (stopwatch.elapsedMilliseconds / 1000).toStringAsFixed(1);
-      final preview = reply.trim();
-      final replyPreview = preview.isEmpty
-          ? '(空回复)'
-          : preview.substring(0, preview.length.clamp(0, 60));
-      if (!mounted) return;
-      setState(() {
-        _testSuccess = '连接成功（${seconds}s）· 模型回复：$replyPreview';
-        _isTesting = false;
-      });
-    } catch (e) {
-      if (!mounted) return;
-      // 去掉 Dart 异常的 "Exception: " 前缀，直接展示可读信息
-      final message = e.toString().replaceFirst(RegExp(r'^Exception:\s*'), '');
-      setState(() {
-        _testError = '连接失败：$message';
-        _isTesting = false;
-      });
-    }
+    load();
   }
 
   @override
   void dispose() {
-    _apiKeyController.dispose();
-    _baseUrlController.dispose();
-    _customModelController.dispose();
-    _sessdataController.dispose();
+    for (final c in [url, token, base, model, key]) {
+      c.dispose();
+    }
     super.dispose();
   }
 
-  /// 扫码登录：弹二维码，B站APP扫码确认后自动保存 SESSDATA
-  Future<void> _qrLogin() async {
-    final ok = await QrLoginDialog.show(context);
-    if (!ok || !mounted) return;
-    setState(() => _biliChecking = true);
-    final bili = ref.read(bilibiliServiceProvider);
-    final status = await bili.verifyLogin();
-    setState(() {
-      _biliStatus = status;
-      _biliChecking = false;
-    });
-    if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-        content: Text(status.isLogin ? 'B站登录成功：${status.uname}' : '登录态验证失败：${status.message}'),
-        backgroundColor: status.isLogin ? AppColors.green : AppColors.red,
-      ));
-    }
-  }
-
-  /// 保存并校验B站登录态（调用 nav 接口验证 SESSDATA 是否有效）
-  Future<void> _saveAndVerifyBilibili() async {
-    setState(() => _biliChecking = true);
-    final bili = ref.read(bilibiliServiceProvider);
-    await bili.setSessdata(_sessdataController.text.trim());
-    final status = await bili.verifyLogin();
-    setState(() {
-      _biliStatus = status;
-      _biliChecking = false;
-    });
-    if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-        content: Text(status.isLogin ? 'B站登录态有效：${status.uname}' : 'B站登录态无效：${status.message}'),
-        backgroundColor: status.isLogin ? AppColors.green : AppColors.red,
-      ));
-    }
-  }
-
-  /// 手动触发：AI 根据反馈提炼出题改进规则
-  Future<void> _optimizePromptManually() async {
-    setState(() => _isOptimizing = true);
-    final feedback = ref.read(feedbackServiceProvider);
-    final result = await feedback.optimizePrompt(
-      ref.read(openaiServiceProvider),
-      force: true,
-    );
-    final rules = await FeedbackService.getPromptRules();
-    final pending = await feedback.countPending();
-    setState(() {
-      _isOptimizing = false;
-      _promptRules = rules;
-      _pendingFeedbackCount = pending;
-    });
-    if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-        content: Text(result == null ? '没有可提炼的反馈，或提炼失败，请稍后再试' : '已提炼出 ${rules.length} 条出题改进规则，将注入后续出题'),
-        backgroundColor: result == null ? AppColors.red : AppColors.green,
-      ));
-    }
-  }
-
-  Future<void> _clearFeedback() async {
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('清空反馈记录'),
-        content: const Text('将删除所有题目反馈记录（已提炼的改进规则会保留）。'),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('取消')),
-          TextButton(
-            onPressed: () => Navigator.pop(context, true),
-            style: TextButton.styleFrom(foregroundColor: AppColors.red),
-            child: const Text('确定清空'),
-          ),
-        ],
-      ),
-    );
-    if (confirmed == true && mounted) {
-      await ref.read(feedbackServiceProvider).clearAll();
-      setState(() => _pendingFeedbackCount = 0);
-    }
-  }
-
-  /// 查看反馈记录与当前规则
-  Future<void> _showFeedbackDetail() async {
-    final feedback = ref.read(feedbackServiceProvider);
-    final all = await feedback.getAll(limit: 30);
+  Future<void> load() async {
+    final prefs = await SharedPreferences.getInstance();
+    await config();
     if (!mounted) return;
-    await showModalBottomSheet(
-      context: context,
-      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
-      builder: (context) => SafeArea(
-        child: ListView(
-          padding: const EdgeInsets.all(16),
-          children: [
-            const Text('反馈记录（最近30条）', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800)),
-            const SizedBox(height: 8),
-            if (all.isEmpty) const Text('暂无反馈记录', style: TextStyle(color: AppColors.textSecondary)),
-            ...all.map((f) => Container(
-                  margin: const EdgeInsets.only(bottom: 8),
-                  padding: const EdgeInsets.all(10),
-                  decoration: BoxDecoration(color: AppColors.surface, borderRadius: BorderRadius.circular(10)),
-                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                    Row(children: [
-                      Text(f.reason, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13)),
-                      const Spacer(),
-                      Text(f.status == 'pending' ? '待提炼' : '已提炼',
-                          style: TextStyle(fontSize: 11, color: f.status == 'pending' ? AppColors.red : AppColors.green)),
-                    ]),
-                    if (f.comment != null && f.comment!.isNotEmpty)
-                      Padding(
-                        padding: const EdgeInsets.only(top: 4),
-                        child: Text('备注：${f.comment}', style: const TextStyle(fontSize: 12, color: AppColors.textSecondary)),
-                      ),
-                  ]),
-                )),
-            const SizedBox(height: 12),
-            const Text('当前出题改进规则（已注入出题提示词）', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800)),
-            const SizedBox(height: 8),
-            if (_promptRules.isEmpty) const Text('暂无规则，积累反馈后点击「AI提炼改进规则」生成', style: TextStyle(color: AppColors.textSecondary)),
-            ..._promptRules.map((r) => Padding(
-                  padding: const EdgeInsets.only(bottom: 6),
-                  child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                    const Text('· ', style: TextStyle(fontWeight: FontWeight.w800)),
-                    Expanded(child: Text(r, style: const TextStyle(fontSize: 13, height: 1.4))),
-                  ]),
-                )),
-          ],
-        ),
-      ),
-    );
+    url.text = prefs.getString('gateway_url') ?? GatewayClient.defaultUrl;
+    token.text = prefs.getString('gateway_token') ?? '';
+    direct = prefs.getBool('direct_mode') ?? false;
+    status = '出题规则 ${prefs.getString('active_rules_version') ?? '尚未连接'}';
+    setState(() => ready = true);
   }
 
-  AIProviderPreset get _currentProvider =>
-      AIProviders.getById(_selectedProviderId) ?? AIProviders.builtin.first;
-
-  @override
-  Widget build(BuildContext context) {
-    if (_isLoading) {
-      return const Scaffold(
-        body: Center(child: CircularProgressIndicator(color: AppColors.green)),
-      );
-    }
-
-    return Scaffold(
-      appBar: AppBar(title: const Text('设置')),
-      body: SafeArea(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.all(16),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              // === AI 配置 ===
-              const Text(
-                'AI 接口配置',
-                style: TextStyle(
-                  fontSize: 18,
-                  fontWeight: FontWeight.w800,
-                  color: AppColors.textPrimary,
-                ),
-              ),
-              const SizedBox(height: 12),
-              Container(
-                padding: const EdgeInsets.all(16),
-                decoration: BoxDecoration(
-                  color: Colors.white,
-                  borderRadius: BorderRadius.circular(16),
-                  border: Border.all(color: AppColors.border, width: 2),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    // 厂商选择
-                    const Text(
-                      'AI 厂商',
-                      style: TextStyle(
-                        fontSize: 14,
-                        fontWeight: FontWeight.w700,
-                        color: AppColors.textSecondary,
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 12),
-                      decoration: BoxDecoration(
-                        color: AppColors.surface,
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                      child: DropdownButtonHideUnderline(
-                        child: DropdownButton<String>(
-                          value: _selectedProviderId,
-                          isExpanded: true,
-                          items: AIProviders.builtin.map((p) {
-                            return DropdownMenuItem(
-                              value: p.id,
-                              child: Text(
-                                p.name,
-                                style: const TextStyle(
-                                  fontSize: 15,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                            );
-                          }).toList(),
-                          onChanged: _onProviderChanged,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 16),
-
-                    // API Key
-                    const Text(
-                      'API Key',
-                      style: TextStyle(
-                        fontSize: 14,
-                        fontWeight: FontWeight.w700,
-                        color: AppColors.textSecondary,
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    TextField(
-                      controller: _apiKeyController,
-                      obscureText: true,
-                      decoration: InputDecoration(
-                        hintText: _currentProvider.keyHint,
-                        hintStyle: const TextStyle(color: AppColors.textLight),
-                        filled: true,
-                        fillColor: AppColors.surface,
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(12),
-                          borderSide: BorderSide.none,
-                        ),
-                        prefixIcon: const Icon(Icons.key, color: AppColors.textLight),
-                      ),
-                    ),
-                    if (_currentProvider.keyHelpUrl.isNotEmpty) ...[
-                      const SizedBox(height: 8),
-                      GestureDetector(
-                        onTap: () {
-                          // 显示获取 Key 的提示
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            SnackBar(
-                              content: Text('前往 ${_currentProvider.keyHelpUrl} 获取 API Key'),
-                              backgroundColor: AppColors.blue,
-                            ),
-                          );
-                        },
-                        child: Text(
-                          '在 ${_currentProvider.keyHelpUrl} 获取 API Key',
-                          style: const TextStyle(
-                            fontSize: 13,
-                            color: AppColors.blue,
-                            decoration: TextDecoration.underline,
-                          ),
-                        ),
-                      ),
-                    ],
-                    const SizedBox(height: 16),
-
-                    // Base URL
-                    const Text(
-                      'API Base URL',
-                      style: TextStyle(
-                        fontSize: 14,
-                        fontWeight: FontWeight.w700,
-                        color: AppColors.textSecondary,
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    TextField(
-                      controller: _baseUrlController,
-                      readOnly: _selectedProviderId == 'deepseek',
-                      onChanged: (value) {
-                        if (_savedHost != null && Uri.tryParse(value.trim())?.authority != _savedHost) {
-                          _apiKeyController.clear();
-                          _savedHost = null;
-                        }
-                      },
-                      decoration: InputDecoration(
-                        hintText: 'https://api.example.com/v1',
-                        hintStyle: const TextStyle(color: AppColors.textLight),
-                        filled: true,
-                        fillColor: AppColors.surface,
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(12),
-                          borderSide: BorderSide.none,
-                        ),
-                        prefixIcon: const Icon(Icons.link, color: AppColors.textLight),
-                      ),
-                    ),
-                    const SizedBox(height: 16),
-
-                    // 模型选择
-                    const Text(
-                      '模型',
-                      style: TextStyle(
-                        fontSize: 14,
-                        fontWeight: FontWeight.w700,
-                        color: AppColors.textSecondary,
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 12),
-                      decoration: BoxDecoration(
-                        color: AppColors.surface,
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                      child: DropdownButtonHideUnderline(
-                        child: DropdownButton<String>(
-                          value: _useCustomModel ? '__custom__' : _selectedModel,
-                          isExpanded: true,
-                          items: [
-                            ..._currentProvider.models.map((m) => DropdownMenuItem(
-                              value: m,
-                              child: Text(m, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
-                            )),
-                            const DropdownMenuItem(
-                              value: '__custom__',
-                              child: Text('自定义模型...', style: TextStyle(fontSize: 15, color: AppColors.blue)),
-                            ),
-                          ],
-                          onChanged: (value) {
-                            if (value == '__custom__') {
-                              setState(() => _useCustomModel = true);
-                            } else if (value != null) {
-                              setState(() {
-                                _selectedModel = value;
-                                _useCustomModel = false;
-                              });
-                            }
-                          },
-                        ),
-                      ),
-                    ),
-                    if (_useCustomModel) ...[
-                      const SizedBox(height: 8),
-                      TextField(
-                        controller: _customModelController,
-                        decoration: InputDecoration(
-                          hintText: '输入模型名称',
-                          hintStyle: const TextStyle(color: AppColors.textLight),
-                          filled: true,
-                          fillColor: AppColors.surface,
-                          border: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(12),
-                            borderSide: BorderSide.none,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ],
-                ),
-              ),
-              const SizedBox(height: 12),
-
-              // === 连通测试 ===
-              DuoButton(
-                label: _isTesting ? '测试中...' : '连通测试',
-                color: AppColors.blue,
-                width: double.infinity,
-                height: 48,
-                icon: Icons.network_check,
-                fontSize: 15,
-                onPressed: _isTesting ? null : _testConnection,
-              ),
-              if (_testSuccess != null) ...[
-                const SizedBox(height: 8),
-                Container(
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: AppColors.greenLight,
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const Icon(Icons.check_circle, color: AppColors.green, size: 20),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          _testSuccess!,
-                          style: const TextStyle(fontSize: 13, color: AppColors.greenDark, fontWeight: FontWeight.w600),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-              if (_testError != null) ...[
-                const SizedBox(height: 8),
-                Container(
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: AppColors.redLight,
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const Icon(Icons.error, color: AppColors.red, size: 20),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          _testError!,
-                          style: const TextStyle(fontSize: 13, color: AppColors.redDark, fontWeight: FontWeight.w600),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-              const SizedBox(height: 24),
-
-              // === 学习目标 ===
-              const Text(
-                '学习目标',
-                style: TextStyle(
-                  fontSize: 18,
-                  fontWeight: FontWeight.w800,
-                  color: AppColors.textPrimary,
-                ),
-              ),
-              const SizedBox(height: 12),
-              Container(
-                padding: const EdgeInsets.all(16),
-                decoration: BoxDecoration(
-                  color: Colors.white,
-                  borderRadius: BorderRadius.circular(16),
-                  border: Border.all(color: AppColors.border, width: 2),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Text(
-                      '每日 XP 目标',
-                      style: TextStyle(
-                        fontSize: 14,
-                        fontWeight: FontWeight.w700,
-                        color: AppColors.textSecondary,
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                    Wrap(
-                      spacing: 8,
-                      children: [10, 20, 30, 50, 100].map((goal) {
-                        final isSelected = _dailyGoal == goal;
-                        return GestureDetector(
-                          onTap: () => setState(() => _dailyGoal = goal),
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-                            decoration: BoxDecoration(
-                              color: isSelected ? AppColors.green : AppColors.surface,
-                              borderRadius: BorderRadius.circular(12),
-                              border: Border.all(
-                                color: isSelected ? AppColors.green : AppColors.border,
-                                width: 2,
-                              ),
-                            ),
-                            child: Text(
-                              '$goal XP',
-                              style: TextStyle(
-                                fontSize: 14,
-                                fontWeight: FontWeight.w700,
-                                color: isSelected ? Colors.white : AppColors.textSecondary,
-                              ),
-                            ),
-                          ),
-                        );
-                      }).toList(),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 32),
-
-              // === B站账号（AI字幕登录态） ===
-              const Text(
-                'B站账号（AI字幕）',
-                style: TextStyle(
-                  fontSize: 18,
-                  fontWeight: FontWeight.w800,
-                  color: AppColors.textPrimary,
-                ),
-              ),
-              const SizedBox(height: 12),
-              Container(
-                padding: const EdgeInsets.all(16),
-                decoration: BoxDecoration(
-                  color: Colors.white,
-                  borderRadius: BorderRadius.circular(16),
-                  border: Border.all(color: AppColors.border, width: 2),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    // 扫码登录（推荐，全自动）
-                    DuoButton(
-                      label: _biliChecking ? '验证中...' : 'B站APP扫码登录（推荐）',
-                      color: const Color(0xFFFB7299),
-                      width: double.infinity,
-                      height: 48,
-                      icon: Icons.qr_code_scanner,
-                      fontSize: 15,
-                      onPressed: _biliChecking ? null : _qrLogin,
-                    ),
-                    const SizedBox(height: 12),
-                    const Row(children: [
-                      Expanded(child: Divider(color: AppColors.border)),
-                      Padding(
-                        padding: EdgeInsets.symmetric(horizontal: 10),
-                        child: Text('或手动粘贴', style: TextStyle(fontSize: 12, color: AppColors.textSecondary)),
-                      ),
-                      Expanded(child: Divider(color: AppColors.border)),
-                    ]),
-                    const SizedBox(height: 12),
-                    const Text(
-                      'SESSDATA（B站登录凭证）',
-                      style: TextStyle(
-                        fontSize: 14,
-                        fontWeight: FontWeight.w700,
-                        color: AppColors.textSecondary,
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    TextField(
-                      controller: _sessdataController,
-                      obscureText: true,
-                      decoration: InputDecoration(
-                        hintText: '粘贴浏览器 Cookie 中的 SESSDATA 值',
-                        hintStyle: const TextStyle(color: AppColors.textLight),
-                        filled: true,
-                        fillColor: AppColors.surface,
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(12),
-                          borderSide: BorderSide.none,
-                        ),
-                        prefixIcon: const Icon(Icons.smart_display, color: Color(0xFFFB7299)),
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    GestureDetector(
-                      onTap: () => showDialog(
-                        context: context,
-                        builder: (context) => AlertDialog(
-                          title: const Text('如何获取 SESSDATA？'),
-                          content: const SingleChildScrollView(
-                            child: Text(
-                              '方式一（推荐）：点击上方「B站APP扫码登录」，'
-                              '用B站APP扫一扫并确认，登录态自动保存，无需手动操作。\n\n'
-                              '方式二：手动粘贴 SESSDATA\n'
-                              '1. 在浏览器打开 bilibili.com 并登录\n'
-                              '2. 按 F12（或右键→检查）打开开发者工具\n'
-                              '3. 切换到 Application（应用）→ Cookies → https://www.bilibili.com\n'
-                              '4. 找到名为 SESSDATA 的条目，复制它的值\n'
-                              '5. 粘贴到上方输入框，点「保存并验证」\n\n'
-                              'AI字幕接口必须携带登录态才能返回，登录凭证只保存在你的手机本地。',
-                              style: TextStyle(fontSize: 14, height: 1.6),
-                            ),
-                          ),
-                          actions: [
-                            TextButton(
-                              onPressed: () => Navigator.pop(context),
-                              child: const Text('知道了', style: TextStyle(fontWeight: FontWeight.w700)),
-                            ),
-                          ],
-                        ),
-                      ),
-                      child: const Text(
-                        '如何获取 SESSDATA？（点击查看步骤）',
-                        style: TextStyle(
-                          fontSize: 13,
-                          color: Color(0xFFD6336C),
-                          decoration: TextDecoration.underline,
-                        ),
-                      ),
-                    ),
-                    if (_biliStatus != null) ...[
-                      const SizedBox(height: 8),
-                      Text(
-                        _biliStatus!.message,
-                        style: TextStyle(
-                          fontSize: 13,
-                          fontWeight: FontWeight.w600,
-                          color: _biliStatus!.isLogin ? AppColors.green : AppColors.red,
-                        ),
-                      ),
-                    ],
-                    const SizedBox(height: 12),
-                    DuoButton(
-                      label: _biliChecking ? '验证中...' : '保存并验证',
-                      color: const Color(0xFFFB7299),
-                      width: double.infinity,
-                      height: 44,
-                      icon: Icons.verified,
-                      fontSize: 14,
-                      onPressed: _biliChecking ? null : _saveAndVerifyBilibili,
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 32),
-
-              // === 题目反馈优化 ===
-              const Text(
-                '题目反馈优化',
-                style: TextStyle(
-                  fontSize: 18,
-                  fontWeight: FontWeight.w800,
-                  color: AppColors.textPrimary,
-                ),
-              ),
-              const SizedBox(height: 12),
-              Container(
-                padding: const EdgeInsets.all(16),
-                decoration: BoxDecoration(
-                  color: Colors.white,
-                  borderRadius: BorderRadius.circular(16),
-                  border: Border.all(color: AppColors.border, width: 2),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Text(
-                      '你在答题页反馈的「不行的题目」会记录在本地；'
-                      '积累 5 条后 AI 会自动把反馈提炼成出题改进规则并注入后续出题（也可手动触发）。',
-                      style: TextStyle(fontSize: 13, height: 1.5, color: AppColors.textSecondary),
-                    ),
-                    const SizedBox(height: 12),
-                    Row(children: [
-                      Text(
-                        '待提炼反馈：$_pendingFeedbackCount 条',
-                        style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: AppColors.textPrimary),
-                      ),
-                      const Spacer(),
-                      TextButton.icon(
-                        onPressed: _showFeedbackDetail,
-                        icon: const Icon(Icons.list, size: 18),
-                        label: const Text('查看记录'),
-                      ),
-                    ]),
-                    const SizedBox(height: 8),
-                    DuoButton(
-                      label: _isOptimizing ? 'AI 提炼中...' : 'AI 提炼改进规则',
-                      color: AppColors.blue,
-                      width: double.infinity,
-                      height: 44,
-                      icon: Icons.auto_fix_high,
-                      fontSize: 14,
-                      onPressed: _isOptimizing ? null : _optimizePromptManually,
-                    ),
-                    const SizedBox(height: 8),
-                    OutlinedButton.icon(
-                      onPressed: _clearFeedback,
-                      icon: const Icon(Icons.delete_outline, size: 18),
-                      label: const Text('清空反馈记录'),
-                      style: OutlinedButton.styleFrom(
-                        foregroundColor: AppColors.red,
-                        side: const BorderSide(color: AppColors.red, width: 1.5),
-                        minimumSize: const Size(double.infinity, 44),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 32),
-
-              // === 保存按钮 ===
-              DuoButton(
-                label: _isSaving ? '保存中...' : '保存设置',
-                color: AppColors.green,
-                width: double.infinity,
-                height: 56,
-                icon: Icons.check,
-                onPressed: _isSaving ? null : _saveSettings,
-              ),
-              const SizedBox(height: 16),
-
-              // === 数据管理 ===
-              const Text(
-                '数据管理',
-                style: TextStyle(
-                  fontSize: 18,
-                  fontWeight: FontWeight.w800,
-                  color: AppColors.textPrimary,
-                ),
-              ),
-              const SizedBox(height: 12),
-              _SettingItem(
-                icon: Icons.delete_forever,
-                title: '清除所有数据',
-                color: AppColors.red,
-                onTap: _showClearDataDialog,
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
+  Future<void> config([String? id]) async {
+    final cfg = await AIConfig.load(id);
+    if (!mounted) return;
+    setState(() {
+      provider = cfg.provider;
+      base.text = cfg.baseUrl;
+      model.text = cfg.model;
+      key.text = cfg.key;
+    });
   }
 
-  Future<void> _showClearDataDialog() async {
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('清除所有数据'),
-        content: const Text('这将删除所有题包、题目和学习记录。此操作不可撤销。'),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: const Text('取消'),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(context, true),
-            style: TextButton.styleFrom(foregroundColor: AppColors.red),
-            child: const Text('确定清除'),
-          ),
-        ],
-      ),
-    );
-
-    if (confirmed == true && mounted) {
-      final db = ref.read(databaseProvider);
-      final decks = await db.getAllDecks();
-      for (final deck in decks) {
-        await db.deleteDeck(deck.id);
+  Future<void> run(Future<String?> Function() task) async {
+    setState(() => busy = true);
+    try {
+      final result = await task();
+      if (result != null && mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(result)));
       }
-      ref.invalidate(deckListProvider);
-      ref.invalidate(userStatsProvider);
+    } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('数据已清除'),
-            backgroundColor: AppColors.red,
-          ),
-        );
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+            content: Text(e is FormatException ? e.message : '操作失败，请检查配置或文件')));
       }
+    } finally {
+      if (mounted) setState(() => busy = false);
     }
   }
-}
 
-class _SettingItem extends StatelessWidget {
-  final IconData icon;
-  final String title;
-  final Color color;
-  final VoidCallback onTap;
-
-  const _SettingItem({
-    required this.icon,
-    required this.title,
-    required this.color,
-    required this.onTap,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return Material(
-      color: Colors.transparent,
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(16),
-        child: Container(
-          padding: const EdgeInsets.all(16),
-          decoration: BoxDecoration(
-            color: Colors.white,
-            borderRadius: BorderRadius.circular(16),
-            border: Border.all(color: AppColors.border, width: 2),
-          ),
-          child: Row(
-            children: [
-              Icon(icon, color: color, size: 24),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Text(
-                  title,
-                  style: TextStyle(
-                    fontSize: 16,
-                    fontWeight: FontWeight.w600,
-                    color: color,
-                  ),
-                ),
-              ),
-              const Icon(Icons.chevron_right, color: AppColors.textLight),
-            ],
-          ),
-        ),
-      ),
-    );
+  Future<String> save() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('gateway_url', url.text.trim());
+    await prefs.setString('gateway_token', token.text.trim());
+    await prefs.setBool('direct_mode', direct);
+    if (direct) {
+      await AIConfig(
+              provider, base.text.trim(), model.text.trim(), key.text.trim())
+          .save();
+    }
+    return '设置已保存';
   }
+
+  Future<String> check() async {
+    await save();
+    if (!mounted) return '';
+    final h = await ref.read(gatewayProvider).health();
+    if (h['ok'] != true) throw const FormatException('网关未就绪');
+    status =
+        '${h['model']} · ${h['thinking_level']} · 规则 ${h['rules_version']}\n今日剩余 ${h['daily_token_budget'] - h['daily_tokens_used']} Token';
+    if (mounted) ref.read(deckOperationsProvider).flush();
+    return '连接正常';
+  }
+
+  Future<bool> confirm(String text) async =>
+      await showDialog<bool>(
+          context: context,
+          builder: (ctx) => AlertDialog(content: Text(text), actions: [
+                TextButton(
+                    onPressed: () => Navigator.pop(ctx),
+                    child: const Text('取消')),
+                FilledButton(
+                    onPressed: () => Navigator.pop(ctx, true),
+                    child: const Text('确定'))
+              ])) ??
+      false;
+  Future<String?> backup() async {
+    final data = await ref.read(databaseProvider).backup();
+    final path = await FilePicker.saveFile(
+        fileName: '多多学.json', bytes: utf8.encode(jsonEncode(data)));
+    return path == null ? null : '已导出本地备份';
+  }
+
+  Future<String?> restore() async {
+    final result = await FilePicker.pickFiles(
+        type: FileType.custom, allowedExtensions: ['json'], withData: true);
+    if (result == null || !mounted) return null;
+    final data = jsonDecode(utf8.decode(result.files.single.bytes!));
+    if (!await confirm('将用备份替换本机材料、题包、反馈和学习记录，确定恢复？') || !mounted) return null;
+    final ops = ref.read(deckOperationsProvider);
+    await ops.db.restore(data);
+    ops.refresh();
+    return '备份已恢复';
+  }
+
+  Future<String?> clear() async {
+    if (!await confirm(
+            '清除本机全部材料、图片、题包、字幕、反馈、作答、统计和待上报记录，并移除设备口令、直连设置与 B 站登录。外部备份和已上报数据不受影响。确定清除？') ||
+        !mounted) {
+      return null;
+    }
+    final ops = ref.read(deckOperationsProvider);
+    await ops.db.clear();
+    await (await SharedPreferences.getInstance()).clear();
+    ops.refresh();
+    if (mounted) {
+      ref.invalidate(bilibiliServiceProvider);
+      await load();
+    }
+    return '已清除本机数据';
+  }
+
+  Widget field(TextEditingController controller, String label,
+          {bool secret = false}) =>
+      Padding(
+          padding: const EdgeInsets.only(bottom: 14),
+          child: TextField(
+              controller: controller,
+              decoration: InputDecoration(labelText: label),
+              obscureText: secret,
+              autocorrect: false,
+              enableSuggestions: false));
+  @override
+  Widget build(BuildContext context) => Scaffold(
+      appBar: AppBar(title: const Text('设置')),
+      body: !ready
+          ? const LinearProgressIndicator()
+          : AbsorbPointer(
+              absorbing: busy,
+              child: ListView(padding: const EdgeInsets.all(16), children: [
+                if (busy) const LinearProgressIndicator(),
+                field(url, '网关地址'),
+                field(token, '个人设备口令', secret: true),
+                Text(status),
+                ExpansionTile(title: const Text('高级 / 调试'), children: [
+                  SwitchListTile(
+                      title: const Text('直连模型出题'),
+                      value: direct,
+                      onChanged: (v) => setState(() => direct = v)),
+                  if (direct) ...[
+                    DropdownButton<String>(
+                        value: provider,
+                        items: [
+                          for (final p in AIProviders.builtin)
+                            DropdownMenuItem(value: p.id, child: Text(p.name))
+                        ],
+                        onChanged: (v) => config(v)),
+                    field(base, '直连接口地址'),
+                    field(model, '模型'),
+                    field(key, '密钥', secret: true)
+                  ]
+                ]),
+                Row(children: [
+                  Expanded(
+                      child: TextButton(
+                          onPressed: () => run(check),
+                          child: const Text('保存并检测网关'))),
+                  Expanded(
+                      child: FilledButton(
+                          onPressed: () => run(save),
+                          child: const Text('保存设置')))
+                ]),
+                const Divider(),
+                ListTile(
+                    title: const Text('B 站扫码登录'),
+                    leading: const Icon(Icons.qr_code),
+                    onTap: () => QrLoginDialog.show(context)),
+                ListTile(
+                    title: const Text('导出本地 JSON 备份'),
+                    subtitle: const Text('包含原始学习材料，不含登录凭据'),
+                    onTap: () => run(backup)),
+                ListTile(title: const Text('从备份恢复'), onTap: () => run(restore)),
+                ListTile(
+                    title: Text('清除全部数据',
+                        style: TextStyle(
+                            color: Theme.of(context).colorScheme.error)),
+                    onTap: () => run(clear))
+              ])));
 }

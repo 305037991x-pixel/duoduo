@@ -1,477 +1,126 @@
 import 'package:flutter/material.dart';
-import 'package:flutter_animate/flutter_animate.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import '../../core/constants/app_colors.dart';
 import '../../core/providers/providers.dart';
+import '../../services/content_analyzer.dart';
+import '../../services/quiz_format.dart';
+import '../../services/quiz_grader.dart';
 import '../../data/models/question.dart';
 import '../../data/models/question_type.dart';
-import '../../services/content_analyzer.dart';
-import '../../shared/widgets/duo_button.dart';
 
-/// 题目预览页 — AI 生成后让用户预览，确认后保存
 class DeckPreviewScreen extends ConsumerStatefulWidget {
   final AnalysisResult result;
-  final String? sourceText;
-  final String? sourceImage;
-
-  const DeckPreviewScreen({
-    super.key,
-    required this.result,
-    this.sourceText,
-    this.sourceImage,
-  });
-
+  const DeckPreviewScreen({super.key, required this.result});
   @override
-  ConsumerState<DeckPreviewScreen> createState() => _DeckPreviewScreenState();
+  ConsumerState<DeckPreviewScreen> createState() => _Preview();
 }
 
-class _DeckPreviewScreenState extends ConsumerState<DeckPreviewScreen> {
-  bool _isSaving = false;
-  late List<Question> _questions;
-
-  @override
-  void initState() {
-    super.initState();
-    _questions = List.from(widget.result.questions);
-  }
-
-  void _removeQuestion(int index) {
-    setState(() {
-      _questions.removeAt(index);
-    });
-  }
-
-  Future<void> _save() async {
-    if (_questions.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('题目列表为空，无法保存')),
-      );
-      return;
-    }
-    setState(() => _isSaving = true);
-    try {
-      // 用用户编辑后的题目列表替换原始结果
-      final editedResult = AnalysisResult(
-        title: widget.result.title,
-        questions: _questions,
-      );
-      await ref.read(deckOperationsProvider).saveAnalysisResult(
-            editedResult,
-            sourceText: widget.sourceText,
-            sourceImage: widget.sourceImage,
-          );
-      if (mounted) {
-        // 提示保存成功，返回首页
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('题包已保存'),
-            backgroundColor: AppColors.green,
-            duration: Duration(seconds: 1),
-          ),
-        );
-        Navigator.of(context).popUntil((route) => route.isFirst);
-      }
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('保存失败: $e')),
-        );
-        setState(() => _isSaving = false);
-      }
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text('题目预览'),
-        leading: IconButton(
-          icon: const Icon(Icons.close),
-          onPressed: () => Navigator.of(context).pop(),
-        ),
-      ),
-      body: Column(
-        children: [
-          // 题包标题
-          Container(
-            width: double.infinity,
-            padding: const EdgeInsets.all(16),
-            color: AppColors.greenLight,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  widget.result.title,
-                  style: const TextStyle(
-                    fontSize: 22,
-                    fontWeight: FontWeight.w800,
-                    color: AppColors.greenDark,
-                  ),
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  'AI 已生成 ${_questions.length} 道题，预览确认后保存',
-                  style: const TextStyle(
-                    fontSize: 13,
-                    color: AppColors.textSecondary,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-              ],
-            ),
-          ),
-          // 题目列表
-          Expanded(
-            child: ListView.builder(
-              padding: const EdgeInsets.all(16),
-              itemCount: _questions.length,
-              itemBuilder: (context, index) {
-                return _QuestionPreviewCard(
-                  question: _questions[index],
-                  index: index + 1,
-                  onDelete: () => _removeQuestion(index),
-                ).animate().fadeIn(
-                      duration: 200.ms,
-                      delay: (index * 50).ms,
-                    );
-              },
-            ),
-          ),
-          // 保存按钮
-          Container(
-            padding: const EdgeInsets.all(16),
-            decoration: const BoxDecoration(
-              color: Colors.white,
-              border: Border(top: BorderSide(color: AppColors.border, width: 2)),
-            ),
-            child: SafeArea(
-              child: DuoButton(
-                label: _isSaving ? '保存中...' : '保存题包',
-                color: AppColors.green,
-                width: double.infinity,
-                height: 56,
-                icon: Icons.check,
-                fontSize: 18,
-                enabled: !_isSaving,
-                onPressed: _save,
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-/// 单题预览卡片
-class _QuestionPreviewCard extends StatelessWidget {
-  final Question question;
-  final int index;
-  final VoidCallback onDelete;
-
-  const _QuestionPreviewCard({
-    required this.question,
-    required this.index,
-    required this.onDelete,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      margin: const EdgeInsets.only(bottom: 12),
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: AppColors.border, width: 2),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          // 头部：序号 + 题型 + 删除按钮
-          Row(
-            children: [
-              Container(
-                width: 28,
-                height: 28,
-                decoration: BoxDecoration(
-                  color: AppColors.blue,
-                  borderRadius: BorderRadius.circular(8),
-                ),
-                child: Center(
-                  child: Text(
-                    '$index',
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontWeight: FontWeight.w800,
-                      fontSize: 14,
-                    ),
-                  ),
-                ),
-              ),
-              const SizedBox(width: 8),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                decoration: BoxDecoration(
-                  color: AppColors.surface,
-                  borderRadius: BorderRadius.circular(8),
-                ),
-                child: Text(
-                  question.type.label,
-                  style: const TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w700,
-                    color: AppColors.textSecondary,
-                  ),
-                ),
-              ),
-              const Spacer(),
-              // 删除按钮
-              GestureDetector(
-                onTap: () {
-                  showDialog(
-                    context: context,
-                    builder: (ctx) => AlertDialog(
-                      title: const Text('删除题目'),
-                      content: const Text('确定删除这道题吗？'),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-                      actions: [
-                        TextButton(
+class _Preview extends ConsumerState<DeckPreviewScreen> {
+  late String title = widget.result.title;
+  late final questions = [...widget.result.questions];
+  bool saving = false;
+  Future<void> edit(int i) async {
+    final data = questions[i].toJson();
+    String? error;
+    final updated = await showDialog<Question>(
+        context: context,
+        builder: (ctx) => StatefulBuilder(
+            builder: (ctx, refresh) => AlertDialog(
+                    title: const Text('编辑题目'),
+                    content: SingleChildScrollView(
+                        child:
+                            Column(mainAxisSize: MainAxisSize.min, children: [
+                      for (final entry in {
+                        'content': '题干',
+                        'answer': '答案',
+                        'explanation': '解析'
+                      }.entries)
+                        Padding(
+                            padding: const EdgeInsets.only(bottom: 14),
+                            child: TextFormField(
+                                initialValue: data[entry.key],
+                                maxLines: null,
+                                decoration:
+                                    InputDecoration(labelText: entry.value),
+                                onChanged: (v) => data[entry.key] = v.trim())),
+                      if (error != null) Text(error!)
+                    ])),
+                    actions: [
+                      TextButton(
                           onPressed: () => Navigator.pop(ctx),
-                          child: const Text('取消'),
-                        ),
-                        TextButton(
+                          child: const Text('取消')),
+                      FilledButton(
                           onPressed: () {
-                            Navigator.pop(ctx);
-                            onDelete();
+                            if (!validQuestion(data)) {
+                              refresh(() => error = '请检查题干、解析和答案，答案需与选项及题型一致');
+                              return;
+                            }
+                            Navigator.pop(ctx, Question.fromJson(data, ''));
                           },
-                          style: TextButton.styleFrom(foregroundColor: AppColors.red),
-                          child: const Text('删除'),
-                        ),
-                      ],
-                    ),
-                  );
-                },
-                child: Container(
-                  padding: const EdgeInsets.all(6),
-                  decoration: BoxDecoration(
-                    color: AppColors.redLight,
-                    borderRadius: BorderRadius.circular(8),
-                  ),
-                  child: const Icon(Icons.delete_outline, color: AppColors.red, size: 18),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 12),
-          // 题干
-          Text(
-            question.content,
-            style: const TextStyle(
-              fontSize: 16,
-              fontWeight: FontWeight.w700,
-              color: AppColors.textPrimary,
-              height: 1.5,
-            ),
-          ),
-          const SizedBox(height: 8),
-          // 选项（选择题/判断题/排序题）
-          if (question.options.isNotEmpty &&
-              question.type != QuestionType.ordering) ...[
-            ...question.options.map((option) {
-              final isAnswer = option == question.answer;
-              return Container(
-                margin: const EdgeInsets.only(bottom: 4),
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                decoration: BoxDecoration(
-                  color: isAnswer ? AppColors.greenLight : AppColors.surface,
-                  borderRadius: BorderRadius.circular(8),
-                  border: Border.all(
-                    color: isAnswer ? AppColors.green : AppColors.border,
-                    width: 1.5,
-                  ),
-                ),
-                child: Row(
-                  children: [
-                    Icon(
-                      isAnswer ? Icons.check_circle : Icons.circle_outlined,
-                      color: isAnswer ? AppColors.green : AppColors.textLight,
-                      size: 18,
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        option,
-                        style: TextStyle(
-                          fontSize: 14,
-                          fontWeight: isAnswer ? FontWeight.w700 : FontWeight.w500,
-                          color: isAnswer ? AppColors.greenDark : AppColors.textPrimary,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              );
-            }),
-          ],
-          // 填空题答案
-          if (question.options.isEmpty &&
-              question.type == QuestionType.fillBlank) ...[
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-              decoration: BoxDecoration(
-                color: AppColors.greenLight,
-                borderRadius: BorderRadius.circular(8),
-                border: Border.all(color: AppColors.green, width: 1.5),
-              ),
-              child: Row(
-                children: [
-                  const Icon(Icons.check_circle, color: AppColors.green, size: 18),
-                  const SizedBox(width: 8),
-                  Text(
-                    '答案: ${question.answer}',
-                    style: const TextStyle(
-                      fontSize: 14,
-                      fontWeight: FontWeight.w700,
-                      color: AppColors.greenDark,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ],
-          // 匹配题
-          if (question.type == QuestionType.matching &&
-              question.matchLeft != null &&
-              question.matchRight != null) ...[
-            ...List.generate(question.matchLeft!.length, (i) {
-              return Padding(
-                padding: const EdgeInsets.only(bottom: 4),
-                child: Row(
-                  children: [
-                    Expanded(
-                      flex: 2,
-                      child: Text(
-                        question.matchLeft![i],
-                        style: const TextStyle(
-                          fontSize: 14,
-                          fontWeight: FontWeight.w600,
-                          color: AppColors.textPrimary,
-                        ),
-                      ),
-                    ),
-                    const Icon(Icons.arrow_forward, size: 16, color: AppColors.green),
-                    const SizedBox(width: 4),
-                    Expanded(
-                      flex: 2,
-                      child: Text(
-                        question.matchRight![i],
-                        style: const TextStyle(
-                          fontSize: 14,
-                          fontWeight: FontWeight.w600,
-                          color: AppColors.greenDark,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              );
-            }),
-          ],
-          // 排序题
-          if (question.type == QuestionType.ordering) ...[
-            ...question.answer.split('|').asMap().entries.map((entry) {
-              return Padding(
-                padding: const EdgeInsets.only(bottom: 4),
-                child: Row(
-                  children: [
-                    Container(
-                      width: 24,
-                      height: 24,
-                      decoration: BoxDecoration(
-                        color: AppColors.green,
-                        borderRadius: BorderRadius.circular(6),
-                      ),
-                      child: Center(
-                        child: Text(
-                          '${entry.key + 1}',
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontWeight: FontWeight.w800,
-                            fontSize: 12,
-                          ),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Text(
-                      entry.value,
-                      style: const TextStyle(
-                        fontSize: 14,
-                        fontWeight: FontWeight.w600,
-                        color: AppColors.textPrimary,
-                      ),
-                    ),
-                  ],
-                ),
-              );
-            }),
-          ],
-          // 问答题
-          if (question.type == QuestionType.essay) ...[
-            Container(
-              padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(color: AppColors.greenLight, borderRadius: BorderRadius.circular(8), border: Border.all(color: AppColors.green, width: 1.5)),
-              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                const Row(children: [Icon(Icons.question_answer, size: 16, color: AppColors.green), SizedBox(width: 6), Text('问答题 · 参考答案', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w800, color: AppColors.green))]),
-                const SizedBox(height: 6),
-                Text(question.answer, style: const TextStyle(fontSize: 14, height: 1.5, color: AppColors.textPrimary)),
-              ]),
-            ),
-          ],
-          // 解析
-          if (question.explanation != null) ...[
-            const SizedBox(height: 8),
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(
-                color: AppColors.blueLight,
-                borderRadius: BorderRadius.circular(8),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Row(
-                    children: [
-                      Icon(Icons.lightbulb, size: 16, color: AppColors.blue),
-                      SizedBox(width: 4),
-                      Text(
-                        '解析',
-                        style: TextStyle(
-                          fontSize: 13,
-                          fontWeight: FontWeight.w800,
-                          color: AppColors.blue,
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    question.explanation!,
-                    style: const TextStyle(
-                      fontSize: 14,
-                      color: AppColors.textSecondary,
-                      height: 1.5,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ],
-        ],
-      ),
-    );
+                          child: const Text('确定'))
+                    ])));
+    if (updated != null && mounted) {
+      setState(() {
+        questions[i] = updated;
+        widget.result.edited.add(i);
+      });
+    }
   }
+
+  Future<void> save() async {
+    setState(() => saving = true);
+    final r = widget.result;
+    try {
+      await ref.read(deckOperationsProvider).saveAnalysisResult(AnalysisResult(
+          title: title.trim(),
+          questions: questions,
+          hash: r.hash,
+          source: r.source,
+          runId: r.runId,
+          rules: r.rules)
+        ..edited.addAll(r.edited));
+      if (mounted) Navigator.pop(context, true);
+    } catch (_) {
+      if (mounted) {
+        setState(() => saving = false);
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('保存失败，未写入题包，请重试')));
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+      appBar: AppBar(title: const Text('题包预览'), actions: [
+        TextButton(
+            onPressed: saving || title.trim().isEmpty ? null : save,
+            child: const Text('保存题包'))
+      ]),
+      body: ListView(padding: const EdgeInsets.all(16), children: [
+        TextFormField(
+            initialValue: title,
+            decoration: const InputDecoration(labelText: '题包名'),
+            onChanged: (v) => setState(() => title = v)),
+        const SizedBox(height: 18),
+        for (final (i, q) in questions.indexed)
+          Card(
+              child: ListTile(
+                  onTap: saving ? null : () => edit(i),
+                  trailing: const Icon(Icons.edit_outlined),
+                  title: Text('${i + 1}. ${q.content}'),
+                  subtitle: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        for (final option in q.options) Text(option),
+                        if (q.type == QuestionType.matching)
+                          for (final pair in QuizGrader.pairs(q.answer).entries)
+                            Text('${pair.key} → ${pair.value}')
+                        else
+                          Text('答案  ${q.answer}'),
+                        Text(q.explanation ?? ''),
+                        if (q.evidenceQuote?.isNotEmpty == true)
+                          Text('原文依据  ${q.evidenceQuote}',
+                              style: TextStyle(
+                                  color: Theme.of(context).colorScheme.primary))
+                      ])))
+      ]));
 }

@@ -1,348 +1,9 @@
+import '../../../services/quiz_grader.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 import '../../../core/constants/app_colors.dart';
 import '../../../data/models/question.dart';
 import '../../../data/models/question_type.dart';
-
-/// 选择题 Widget
-class MultipleChoiceWidget extends StatefulWidget {
-  final Question question;
-  final bool showResult;
-  final String? selectedAnswer;
-  final ValueChanged<String> onAnswerSelected;
-
-  const MultipleChoiceWidget({
-    super.key,
-    required this.question,
-    this.showResult = false,
-    this.selectedAnswer,
-    required this.onAnswerSelected,
-  });
-
-  @override
-  State<MultipleChoiceWidget> createState() => _MultipleChoiceWidgetState();
-}
-
-class _MultipleChoiceWidgetState extends State<MultipleChoiceWidget> {
-  String? _selected;
-
-  @override
-  void initState() {
-    super.initState();
-    _selected = widget.selectedAnswer;
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final options = widget.question.options;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: options.map((option) {
-        final isSelected = _selected == option;
-        final isCorrect = option == widget.question.answer;
-        final showCorrect = widget.showResult && isCorrect;
-        final showWrong = widget.showResult && isSelected && !isCorrect;
-
-        Color borderColor = AppColors.border;
-        Color bgColor = Colors.white;
-        Color textColor = AppColors.textPrimary;
-        Color? iconColor;
-
-        if (isSelected && !widget.showResult) {
-          borderColor = AppColors.blue;
-          bgColor = AppColors.blueLight;
-          textColor = AppColors.blueDark;
-        }
-        if (showCorrect) {
-          borderColor = AppColors.green;
-          bgColor = AppColors.greenLight;
-          textColor = AppColors.greenDark;
-          iconColor = AppColors.green;
-        }
-        if (showWrong) {
-          borderColor = AppColors.red;
-          bgColor = AppColors.redLight;
-          textColor = AppColors.redDark;
-          iconColor = AppColors.red;
-        }
-
-        final optionLetter = String.fromCharCode(65 + options.indexOf(option));
-
-        return Padding(
-          padding: const EdgeInsets.only(bottom: 12),
-          child: GestureDetector(
-            onTap: widget.showResult
-                ? null
-                : () {
-                    setState(() => _selected = option);
-                    widget.onAnswerSelected(option);
-                  },
-            child: AnimatedContainer(
-              duration: 200.ms,
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
-              decoration: BoxDecoration(
-                color: bgColor,
-                borderRadius: BorderRadius.circular(16),
-                border: Border.all(color: borderColor, width: 2),
-              ),
-              child: Row(
-                children: [
-                  Container(
-                    width: 32,
-                    height: 32,
-                    decoration: BoxDecoration(
-                      border: Border.all(color: borderColor, width: 2),
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                    child: Center(
-                      child: iconColor != null
-                          ? Icon(iconColor == AppColors.green ? Icons.check : Icons.close,
-                              color: iconColor, size: 20)
-                          : Text(
-                              optionLetter,
-                              style: TextStyle(
-                                fontWeight: FontWeight.w800,
-                                color: textColor,
-                              ),
-                            ),
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Text(
-                      option,
-                      style: TextStyle(
-                        fontSize: 16,
-                        fontWeight: FontWeight.w600,
-                        color: textColor,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        );
-      }).toList(),
-    );
-  }
-}
-
-/// 填空题 Widget
-class FillBlankWidget extends StatefulWidget {
-  final Question question;
-  final bool showResult;
-  final ValueChanged<String> onAnswerChanged;
-
-  const FillBlankWidget({
-    super.key,
-    required this.question,
-    this.showResult = false,
-    required this.onAnswerChanged,
-  });
-
-  @override
-  State<FillBlankWidget> createState() => _FillBlankWidgetState();
-}
-
-class _FillBlankWidgetState extends State<FillBlankWidget> {
-  final _controller = TextEditingController();
-
-  @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    // 将题干中的 ___ 替换为输入框
-    final parts = widget.question.content.split('___');
-    final isCorrect = widget.showResult &&
-        _controller.text.trim() == widget.question.answer.trim();
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Wrap(
-          crossAxisAlignment: WrapCrossAlignment.center,
-          children: List.generate(parts.length * 2 - 1, (index) {
-            if (index.isEven) {
-              return Text(
-                parts[index ~/ 2],
-                style: const TextStyle(
-                  fontSize: 18,
-                  fontWeight: FontWeight.w600,
-                  color: AppColors.textPrimary,
-                ),
-              );
-            } else {
-              return Container(
-                width: 120,
-                margin: const EdgeInsets.symmetric(horizontal: 4),
-                child: TextField(
-                  controller: _controller,
-                  enabled: !widget.showResult,
-                  onChanged: widget.onAnswerChanged,
-                  textAlign: TextAlign.center,
-                  style: TextStyle(
-                    fontWeight: FontWeight.w800,
-                    color: widget.showResult
-                        ? (isCorrect ? AppColors.green : AppColors.red)
-                        : AppColors.textPrimary,
-                  ),
-                  decoration: InputDecoration(
-                    hintText: '输入答案',
-                    hintStyle: const TextStyle(color: AppColors.textLight),
-                    enabledBorder: UnderlineInputBorder(
-                      borderSide: BorderSide(
-                        color: widget.showResult
-                            ? (isCorrect ? AppColors.green : AppColors.red)
-                            : AppColors.blue,
-                        width: 2,
-                      ),
-                    ),
-                    focusedBorder: UnderlineInputBorder(
-                      borderSide: BorderSide(
-                        color: widget.showResult
-                            ? (isCorrect ? AppColors.green : AppColors.red)
-                            : AppColors.blue,
-                        width: 2,
-                      ),
-                    ),
-                    contentPadding: const EdgeInsets.symmetric(vertical: 8),
-                  ),
-                ),
-              );
-            }
-          }),
-        ),
-        if (widget.showResult && !isCorrect) ...[
-          const SizedBox(height: 12),
-          Container(
-            padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(
-              color: AppColors.greenLight,
-              borderRadius: BorderRadius.circular(12),
-            ),
-            child: Row(
-              children: [
-                const Icon(Icons.check_circle, color: AppColors.green, size: 20),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    '正确答案: ${widget.question.answer}',
-                    style: const TextStyle(
-                      color: AppColors.greenDark,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ],
-      ],
-    );
-  }
-}
-
-/// 判断题 Widget
-class TrueFalseWidget extends StatefulWidget {
-  final Question question;
-  final bool showResult;
-  final String? selectedAnswer;
-  final ValueChanged<String> onAnswerSelected;
-
-  const TrueFalseWidget({
-    super.key,
-    required this.question,
-    this.showResult = false,
-    this.selectedAnswer,
-    required this.onAnswerSelected,
-  });
-
-  @override
-  State<TrueFalseWidget> createState() => _TrueFalseWidgetState();
-}
-
-class _TrueFalseWidgetState extends State<TrueFalseWidget> {
-  String? _selected;
-
-  @override
-  void initState() {
-    super.initState();
-    _selected = widget.selectedAnswer;
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return Row(
-      children: ['正确', '错误'].map((option) {
-        final isSelected = _selected == option;
-        final isCorrect = option == widget.question.answer;
-        final showCorrect = widget.showResult && isCorrect;
-        final showWrong = widget.showResult && isSelected && !isCorrect;
-
-        Color color = AppColors.blue;
-        if (showCorrect) color = AppColors.green;
-        if (showWrong) color = AppColors.red;
-        if (!isSelected && !widget.showResult) color = AppColors.surface;
-
-        Color textColor = AppColors.textSecondary;
-        if (isSelected || showCorrect) textColor = Colors.white;
-        if (showWrong) textColor = Colors.white;
-        if (!isSelected && !widget.showResult) textColor = AppColors.textSecondary;
-
-        Color borderColor = AppColors.border;
-        if (isSelected && !widget.showResult) borderColor = AppColors.blue;
-        if (showCorrect) borderColor = AppColors.green;
-        if (showWrong) borderColor = AppColors.red;
-
-        return Expanded(
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 6),
-            child: GestureDetector(
-              onTap: widget.showResult
-                  ? null
-                  : () {
-                      setState(() => _selected = option);
-                      widget.onAnswerSelected(option);
-                    },
-              child: AnimatedContainer(
-                duration: 200.ms,
-                padding: const EdgeInsets.symmetric(vertical: 20),
-                decoration: BoxDecoration(
-                  color: color,
-                  borderRadius: BorderRadius.circular(16),
-                  border: Border.all(color: borderColor, width: 2),
-                ),
-                child: Column(
-                  children: [
-                    Icon(
-                      option == '正确' ? Icons.check : Icons.close,
-                      size: 36,
-                      color: textColor,
-                    ),
-                    const SizedBox(height: 8),
-                    Text(
-                      option,
-                      style: TextStyle(
-                        fontSize: 18,
-                        fontWeight: FontWeight.w800,
-                        color: textColor,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-        );
-      }).toList(),
-    );
-  }
-}
 
 /// 匹配题 Widget
 class MatchingWidget extends StatefulWidget {
@@ -367,16 +28,28 @@ class _MatchingWidgetState extends State<MatchingWidget> {
 
   // 每对使用不同颜色，让用户直观看到配对关系
   static const List<Color> _pairBgColors = [
-    Color(0xFFE3F2FD), Color(0xFFFCE4EC), Color(0xFFE8F5E9),
-    Color(0xFFFFF8E1), Color(0xFFF3E5F5), Color(0xFFE0F7FA),
+    Color(0xFFE3F2FD),
+    Color(0xFFFCE4EC),
+    Color(0xFFE8F5E9),
+    Color(0xFFFFF8E1),
+    Color(0xFFF3E5F5),
+    Color(0xFFE0F7FA),
   ];
   static const List<Color> _pairBorderColors = [
-    Color(0xFF1E88E5), Color(0xFFEC407A), Color(0xFF43A047),
-    Color(0xFFFFB300), Color(0xFF8E24AA), Color(0xFF00ACC1),
+    Color(0xFF1E88E5),
+    Color(0xFFEC407A),
+    Color(0xFF43A047),
+    Color(0xFFFFB300),
+    Color(0xFF8E24AA),
+    Color(0xFF00ACC1),
   ];
   static const List<Color> _pairTextColors = [
-    Color(0xFF0D47A1), Color(0xFFAD1457), Color(0xFF1B5E20),
-    Color(0xFFE65100), Color(0xFF4A148C), Color(0xFF006064),
+    Color(0xFF0D47A1),
+    Color(0xFFAD1457),
+    Color(0xFF1B5E20),
+    Color(0xFFE65100),
+    Color(0xFF4A148C),
+    Color(0xFF006064),
   ];
 
   int _getColorIndex(String leftItem) {
@@ -391,23 +64,12 @@ class _MatchingWidgetState extends State<MatchingWidget> {
     return null;
   }
 
-  Map<String, String> get _correctMatches {
-    final result = <String, String>{};
-    for (final pair in widget.question.answer.split('|')) {
-      final idx = pair.indexOf('-');
-      if (idx > 0) {
-        result[pair.substring(0, idx)] = pair.substring(idx + 1);
-      }
-    }
-    return result;
-  }
-
   @override
   Widget build(BuildContext context) {
     final leftItems = widget.question.matchLeft ?? [];
     final rightItems = widget.question.matchRight ?? [];
     final usedRights = _matches.values.toSet();
-    final correct = _correctMatches;
+    final correct = QuizGrader.pairs(widget.question.answer);
 
     return Row(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -420,12 +82,16 @@ class _MatchingWidgetState extends State<MatchingWidget> {
               final isMatched = matchedRight != null;
               final isSelected = _selectedLeft == item && !isMatched;
               final colorIndex = _getColorIndex(item);
-              final isCorrect = widget.showResult && isMatched && correct[item] == matchedRight;
-              final isWrong = widget.showResult && isMatched && correct[item] != matchedRight;
+              final isCorrect = widget.showResult &&
+                  isMatched &&
+                  correct[item] == matchedRight;
+              final isWrong = widget.showResult &&
+                  isMatched &&
+                  correct[item] != matchedRight;
 
-              Color bgColor = Colors.white;
+              Color bgColor = Theme.of(context).colorScheme.surface;
               Color borderColor = AppColors.border;
-              Color textColor = AppColors.textPrimary;
+              Color textColor = Theme.of(context).colorScheme.onSurface;
               Color? iconColor;
 
               if (isCorrect) {
@@ -458,13 +124,16 @@ class _MatchingWidgetState extends State<MatchingWidget> {
                           if (isMatched) {
                             // 点击已匹配项可取消配对
                             setState(() => _matches.remove(item));
+                            widget.onMatchComplete({});
                           } else {
-                            setState(() => _selectedLeft = isSelected ? null : item);
+                            setState(
+                                () => _selectedLeft = isSelected ? null : item);
                           }
                         },
                   child: AnimatedContainer(
                     duration: 200.ms,
-                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 14),
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 12, vertical: 14),
                     decoration: BoxDecoration(
                       color: bgColor,
                       borderRadius: BorderRadius.circular(12),
@@ -507,13 +176,20 @@ class _MatchingWidgetState extends State<MatchingWidget> {
             children: rightItems.map((item) {
               final isUsed = usedRights.contains(item);
               final matchedLeft = _getMatchedLeft(item);
-              final colorIndex = matchedLeft != null ? _getColorIndex(matchedLeft) : 0;
-              final isCorrect = widget.showResult && isUsed && matchedLeft != null && correct[matchedLeft] == item;
-              final isWrong = widget.showResult && isUsed && matchedLeft != null && correct[matchedLeft] != item;
+              final colorIndex =
+                  matchedLeft != null ? _getColorIndex(matchedLeft) : 0;
+              final isCorrect = widget.showResult &&
+                  isUsed &&
+                  matchedLeft != null &&
+                  correct[matchedLeft] == item;
+              final isWrong = widget.showResult &&
+                  isUsed &&
+                  matchedLeft != null &&
+                  correct[matchedLeft] != item;
 
-              Color bgColor = Colors.white;
+              Color bgColor = Theme.of(context).colorScheme.surface;
               Color borderColor = AppColors.border;
-              Color textColor = AppColors.textPrimary;
+              Color textColor = Theme.of(context).colorScheme.onSurface;
               Color? iconColor;
 
               if (isCorrect) {
@@ -536,20 +212,27 @@ class _MatchingWidgetState extends State<MatchingWidget> {
               return Padding(
                 padding: const EdgeInsets.only(bottom: 12),
                 child: GestureDetector(
-                  onTap: widget.showResult || _selectedLeft == null || isUsed
+                  onTap: widget.showResult || (_selectedLeft == null && !isUsed)
                       ? null
                       : () {
                           setState(() {
-                            _matches[_selectedLeft!] = item;
+                            if (isUsed) {
+                              _matches.remove(matchedLeft);
+                            } else {
+                              _matches[_selectedLeft!] = item;
+                            }
                             _selectedLeft = null;
                           });
-                          if (_matches.length == leftItems.length) {
+                          if (isUsed) {
+                            widget.onMatchComplete({});
+                          } else if (_matches.length == leftItems.length) {
                             widget.onMatchComplete(_matches);
                           }
                         },
                   child: AnimatedContainer(
                     duration: 200.ms,
-                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 14),
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 12, vertical: 14),
                     decoration: BoxDecoration(
                       color: bgColor,
                       borderRadius: BorderRadius.circular(12),
@@ -609,6 +292,13 @@ class OrderingWidget extends StatefulWidget {
 
 class _OrderingWidgetState extends State<OrderingWidget> {
   late List<String> _items;
+  @override
+  void didUpdateWidget(covariant OrderingWidget oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.question.id != widget.question.id) {
+      _items = List.from(widget.question.options);
+    }
+  }
 
   @override
   void initState() {
@@ -654,13 +344,13 @@ class _OrderingWidgetState extends State<OrderingWidget> {
             decoration: BoxDecoration(
               color: widget.showResult
                   ? (isCorrect ? AppColors.greenLight : AppColors.redLight)
-                  : Colors.white,
+                  : Theme.of(context).colorScheme.surface,
               borderRadius: BorderRadius.circular(12),
               border: Border.all(
                 color: widget.showResult
                     ? (isCorrect ? AppColors.green : AppColors.red)
                     : AppColors.border,
-                width: 2,
+                width: 1,
               ),
             ),
             child: Row(
@@ -679,7 +369,9 @@ class _OrderingWidgetState extends State<OrderingWidget> {
                       '${index + 1}',
                       style: TextStyle(
                         fontWeight: FontWeight.w800,
-                        color: widget.showResult ? Colors.white : AppColors.textSecondary,
+                        color: widget.showResult
+                            ? Colors.white
+                            : AppColors.textSecondary,
                       ),
                     ),
                   ),
@@ -688,23 +380,31 @@ class _OrderingWidgetState extends State<OrderingWidget> {
                 Expanded(
                   child: Text(
                     item,
-                    style: const TextStyle(
+                    style: TextStyle(
                       fontSize: 15,
                       fontWeight: FontWeight.w600,
-                      color: AppColors.textPrimary,
+                      color: widget.showResult
+                          ? AppColors.textPrimary
+                          : Theme.of(context).colorScheme.onSurface,
                     ),
                   ),
                 ),
                 if (!widget.showResult) ...[
                   IconButton(
                     icon: const Icon(Icons.arrow_upward, size: 18),
-                    color: index > 0 ? AppColors.textSecondary : AppColors.textLight,
+                    color: index > 0
+                        ? AppColors.textSecondary
+                        : AppColors.textLight,
                     onPressed: index > 0 ? () => _moveUp(index) : null,
                   ),
                   IconButton(
                     icon: const Icon(Icons.arrow_downward, size: 18),
-                    color: index < _items.length - 1 ? AppColors.textSecondary : AppColors.textLight,
-                    onPressed: index < _items.length - 1 ? () => _moveDown(index) : null,
+                    color: index < _items.length - 1
+                        ? AppColors.textSecondary
+                        : AppColors.textLight,
+                    onPressed: index < _items.length - 1
+                        ? () => _moveDown(index)
+                        : null,
                   ),
                 ],
               ],
@@ -716,114 +416,10 @@ class _OrderingWidgetState extends State<OrderingWidget> {
   }
 }
 
-/// 问答题 Widget（开放作答，AI对错+点评）
-class EssayWidget extends StatefulWidget {
-  final Question question;
-  final bool showResult;
-  final bool isCorrect;
-  final String? feedback;
-  final ValueChanged<String> onAnswerChanged;
-
-  const EssayWidget({
-    super.key,
-    required this.question,
-    this.showResult = false,
-    this.isCorrect = false,
-    this.feedback,
-    required this.onAnswerChanged,
-  });
-
-  @override
-  State<EssayWidget> createState() => _EssayWidgetState();
-}
-
-class _EssayWidgetState extends State<EssayWidget> {
-  final _controller = TextEditingController();
-
-  @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        TextField(
-          controller: _controller,
-          enabled: !widget.showResult,
-          onChanged: widget.onAnswerChanged,
-          maxLines: 6,
-          minLines: 3,
-          decoration: InputDecoration(
-            hintText: '在此输入你的回答...',
-            hintStyle: const TextStyle(color: AppColors.textLight),
-            filled: true,
-            fillColor: widget.showResult
-                ? (widget.isCorrect ? AppColors.greenLight : AppColors.redLight)
-                : AppColors.surface,
-            border: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(12),
-              borderSide: BorderSide.none,
-            ),
-            focusedBorder: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(12),
-              borderSide: const BorderSide(color: AppColors.blue, width: 2),
-            ),
-          ),
-        ),
-        if (widget.showResult) ...[
-          const SizedBox(height: 12),
-          Container(
-            padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(
-              color: widget.isCorrect ? AppColors.greenLight : AppColors.redLight,
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: widget.isCorrect ? AppColors.green : AppColors.red, width: 1.5),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    Icon(widget.isCorrect ? Icons.check_circle : Icons.cancel, color: widget.isCorrect ? AppColors.green : AppColors.red, size: 20),
-                    const SizedBox(width: 8),
-                    Text(widget.isCorrect ? '回答正确' : '再接再厉',
-                        style: TextStyle(fontWeight: FontWeight.w800, color: widget.isCorrect ? AppColors.greenDark : AppColors.redDark)),
-                  ],
-                ),
-                if (widget.feedback != null && widget.feedback!.isNotEmpty) ...[
-                  const SizedBox(height: 8),
-                  Text(widget.feedback!, style: const TextStyle(fontSize: 13, height: 1.5, color: AppColors.textPrimary)),
-                ],
-                const SizedBox(height: 8),
-                Container(height: 1, color: AppColors.border),
-                const SizedBox(height: 8),
-                const Text('参考答案：', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: AppColors.textSecondary)),
-                const SizedBox(height: 4),
-                Text(widget.question.answer, style: const TextStyle(fontSize: 13, height: 1.5, color: AppColors.textPrimary)),
-                if (widget.question.explanation != null && widget.question.explanation!.isNotEmpty) ...[
-                  const SizedBox(height: 6),
-                  Text('解析：${widget.question.explanation}', style: const TextStyle(fontSize: 12, height: 1.5, color: AppColors.textSecondary)),
-                ],
-              ],
-            ),
-          ),
-        ],
-      ],
-    );
-  }
-}
-
-/// 根据题型渲染对应 Widget
 class QuestionWidget extends StatelessWidget {
   final Question question;
   final bool showResult;
   final String? selectedAnswer;
-  final bool isCorrect;
-  final String? feedback;
   final ValueChanged<String> onAnswerSelected;
 
   const QuestionWidget({
@@ -832,57 +428,53 @@ class QuestionWidget extends StatelessWidget {
     this.showResult = false,
     this.selectedAnswer,
     required this.onAnswerSelected,
-    this.isCorrect = false,
-    this.feedback,
   });
 
   @override
   Widget build(BuildContext context) {
     switch (question.type) {
       case QuestionType.multipleChoice:
-        return MultipleChoiceWidget(
-          question: question,
-          showResult: showResult,
-          selectedAnswer: selectedAnswer,
-          onAnswerSelected: onAnswerSelected,
-        );
-      case QuestionType.fillBlank:
-        return FillBlankWidget(
-          question: question,
-          showResult: showResult,
-          onAnswerChanged: onAnswerSelected,
-        );
       case QuestionType.trueFalse:
-        return TrueFalseWidget(
-          question: question,
-          showResult: showResult,
-          selectedAnswer: selectedAnswer,
-          onAnswerSelected: onAnswerSelected,
-        );
+        return Column(children: [
+          for (final option in question.options)
+            Card(
+                color: showResult && option == question.answer
+                    ? Theme.of(context).colorScheme.primaryContainer
+                    : null,
+                child: ListTile(
+                    selected: selectedAnswer == option,
+                    leading: Icon(selectedAnswer == option
+                        ? Icons.radio_button_checked
+                        : Icons.radio_button_off),
+                    title: Text(option),
+                    onTap: showResult ? null : () => onAnswerSelected(option)))
+        ]);
+      case QuestionType.fillBlank:
+      case QuestionType.essay:
+        return TextField(
+            readOnly: showResult,
+            onChanged: onAnswerSelected,
+            minLines: question.type == QuestionType.essay ? 4 : 1,
+            maxLines: null,
+            decoration: const InputDecoration(hintText: '输入答案'));
       case QuestionType.matching:
         return MatchingWidget(
           question: question,
           showResult: showResult,
           onMatchComplete: (matches) {
-            final answerStr = matches.entries.map((e) => '${e.key}-${e.value}').join('|');
+            final answerStr =
+                matches.entries.map((e) => '${e.key}-${e.value}').join('|');
             onAnswerSelected(answerStr);
           },
         );
       case QuestionType.ordering:
         return OrderingWidget(
+          key: ValueKey(question.id),
           question: question,
           showResult: showResult,
           onOrderChanged: (items) {
             onAnswerSelected(items.join('|'));
           },
-        );
-      case QuestionType.essay:
-        return EssayWidget(
-          question: question,
-          showResult: showResult,
-          isCorrect: isCorrect,
-          feedback: feedback,
-          onAnswerChanged: onAnswerSelected,
         );
     }
   }

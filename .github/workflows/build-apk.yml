@@ -27,13 +27,17 @@ jobs:
       - run: flutter pub get
       - run: flutter analyze
       - run: flutter test
+      - name: Run gateway & biweekly review tests
+        run: |
+          python3 -m pip install --quiet pytest
+          pytest server/tests review_tool/tests -v
       - name: Build APK（版本号随构建次数自动递增）
         env:
           KEYSTORE_FILE: /tmp/duoduo-release.jks
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: flutter build apk --release --build-name=1.1.${{ github.run_number }} --build-number=${{ github.run_number }}
+        run: flutter build apk --release --build-name=2.0.${{ github.run_number }} --build-number=${{ github.run_number }}
       - uses: actions/upload-artifact@v4
         with:
           name: app-release-apk
@@ -42,12 +46,13 @@ jobs:
         if: github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.1.${{ github.run_number }}
-          name: "多多学 1.1.${{ github.run_number }}"
+          tag_name: v2.0.${{ github.run_number }}
+          name: "多多学 2.0.${{ github.run_number }}"
           body: |
-            OpenAI 和 DeepSeek 出题更新
-            - 图片和文档请选择 OpenAI 或 DeepSeek Flash
-            - 按材料覆盖考点，过滤重复题和无效答案
-            - 问答题 AI对错+点评
+            多多学 2.0 个人版更新
+            - 保留原图标与明快风格，移除扣心停学、无限波浪与自动静默改规则
+            - 修复配对逆序误判与预览错配、连续排序串题、问答三态自评与单事务保存刷新
+            - 新增本地优先 PDF/DOCX/网页/B站字幕结构化分块缓存、按章出题与原文依据校验
+            - 对接腾讯云独立网关（Gemini Helium 中等思考）、离线遥测队列与电脑端双周审查工具
             安装 app-release.apk 即可
           files: build/app/outputs/flutter-apk/app-release.apk

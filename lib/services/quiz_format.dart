@@ -23,6 +23,8 @@ final quizSchema = _object({
       'match_left': _list,
       'match_right': _list,
       'answer': _text,
+      'source_chunk_id': _text,
+      'evidence_quote': _text,
       'explanation': _text,
     }),
   },
@@ -44,6 +46,14 @@ bool validQuestion(Map<String, dynamic> data) {
         values.cast<String>().map(normalized).toSet().length != values.length) {
       return false;
     }
+  }
+  for (final field in [
+    'source_chunk_id',
+    'evidence_quote',
+    'material_id',
+    'chapter_title'
+  ]) {
+    if (data[field] != null && data[field] is! String) return false;
   }
   final q = Question.fromJson(data, '');
   final options = q.options;

@@ -1,337 +1,142 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import '../../core/constants/app_colors.dart';
 import '../../core/providers/providers.dart';
-import '../../data/models/deck.dart';
+import '../../data/models/question.dart';
+import '../home/home_screen.dart';
 import '../learning/quiz_screen.dart';
-import '../ingestion/ingestion_screen.dart';
-import 'question_management_screen.dart';
 
 class DeckListScreen extends ConsumerStatefulWidget {
   const DeckListScreen({super.key});
-
   @override
-  ConsumerState<DeckListScreen> createState() => _DeckListScreenState();
+  ConsumerState<DeckListScreen> createState() => _Library();
 }
 
-class _DeckListScreenState extends ConsumerState<DeckListScreen> {
-  String _searchQuery = '';
-
-  @override
-  Widget build(BuildContext context) {
-    final decksAsync = ref.watch(deckListProvider);
-
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text('题库'),
-        automaticallyImplyLeading: false,
-      ),
-      body: SafeArea(
-        child: Column(
-          children: [
-            // 搜索栏
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-              child: TextField(
-                onChanged: (value) => setState(() => _searchQuery = value),
-                decoration: InputDecoration(
-                  hintText: '搜索题包...',
-                  prefixIcon: const Icon(Icons.search, color: AppColors.textLight),
-                  filled: true,
-                  fillColor: AppColors.surface,
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(16),
-                    borderSide: BorderSide.none,
-                  ),
-                  contentPadding: const EdgeInsets.symmetric(vertical: 12),
-                ),
-              ),
-            ),
-            // 题包列表
-            Expanded(
-              child: decksAsync.when(
-                data: (decks) {
-                  final filtered = decks
-                      .where((d) =>
-                          _searchQuery.isEmpty ||
-                          d.title.toLowerCase().contains(_searchQuery.toLowerCase()))
-                      .toList();
-                  if (filtered.isEmpty) {
-                    return _buildEmptyState(context);
-                  }
-                  return ListView.builder(
-                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                    itemCount: filtered.length,
-                    itemBuilder: (context, index) => _DeckCard(
-                      deck: filtered[index],
-                      onStudy: () {
-                        Navigator.of(context).push(
-                          MaterialPageRoute(
-                            builder: (_) => QuizScreen(deckId: filtered[index].id),
-                          ),
-                        );
-                      },
-                      onDelete: () => _confirmDelete(context, filtered[index]),
-                      onManage: () {
-                        Navigator.of(context).push(
-                          MaterialPageRoute(
-                            builder: (_) => QuestionManagementScreen(
-                              deckId: filtered[index].id,
-                              deckTitle: filtered[index].title,
-                            ),
-                          ),
-                        );
-                      },
-                    ),
-                  );
-                },
-                loading: () => const Center(
-                  child: CircularProgressIndicator(color: AppColors.green),
-                ),
-                error: (err, _) => Center(child: Text('加载失败: $err')),
-              ),
-            ),
-          ],
-        ),
-      ),
-      floatingActionButton: FloatingActionButton(
-        heroTag: "deck_list_fab",
-        onPressed: () {
-          Navigator.of(context).push(
-            MaterialPageRoute(builder: (_) => const IngestionScreen()),
-          );
-        },
-        backgroundColor: AppColors.green,
-        child: const Icon(Icons.add, color: Colors.white),
-      ),
-    );
-  }
-
-  Widget _buildEmptyState(BuildContext context) {
-    return const Center(
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Icon(Icons.quiz_outlined, size: 64, color: AppColors.textLight),
-          SizedBox(height: 16),
-          Text(
-            '还没有题包',
-            style: TextStyle(
-              fontSize: 18,
-              fontWeight: FontWeight.w700,
-              color: AppColors.textSecondary,
-            ),
-          ),
-          SizedBox(height: 8),
-          Text(
-            '点击右下角 + 添加内容',
-            style: TextStyle(color: AppColors.textLight),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Future<void> _confirmDelete(BuildContext context, Deck deck) async {
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('删除题包'),
-        content: Text('确定删除 "${deck.title}" 吗？此操作不可撤销。'),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: const Text('取消'),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(context, true),
-            style: TextButton.styleFrom(foregroundColor: AppColors.red),
-            child: const Text('删除'),
-          ),
-        ],
-      ),
-    );
-
-    if (confirmed == true) {
-      await ref.read(deckOperationsProvider).deleteDeck(deck.id);
+class _Library extends ConsumerState<DeckListScreen> {
+  String query = '';
+  Future<void> remove({String? question, String? deck}) async {
+    final ok = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+                title: Text(deck == null ? '删除这道题？' : '删除整个题包？'),
+                content: const Text('同时删除对应的作答和反馈记录，材料仍保留。'),
+                actions: [
+                  TextButton(
+                      onPressed: () => Navigator.pop(ctx),
+                      child: const Text('取消')),
+                  FilledButton(
+                      onPressed: () => Navigator.pop(ctx, true),
+                      child: const Text('删除'))
+                ]));
+    if (ok == true && mounted) {
+      await ref
+          .read(deckOperationsProvider)
+          .remove(questionId: question, deckId: deck);
     }
   }
-}
-
-class _DeckCard extends StatelessWidget {
-  final Deck deck;
-  final VoidCallback onStudy;
-  final VoidCallback onDelete;
-  final VoidCallback onManage;
-
-  const _DeckCard({
-    required this.deck,
-    required this.onStudy,
-    required this.onDelete,
-    required this.onManage,
-  });
 
   @override
   Widget build(BuildContext context) {
-    final masteryColor = deck.masteryLevel >= 100
-        ? AppColors.gold
-        : deck.masteryLevel >= 50
-            ? AppColors.green
-            : AppColors.blue;
-
-    return Container(
-      margin: const EdgeInsets.only(bottom: 12),
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: AppColors.border, width: 2),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
+    final all = ref.watch(allQuestionsProvider).valueOrNull ?? [];
+    final decks = ref.watch(deckListProvider).valueOrNull ?? [];
+    final materials = ref.watch(materialsProvider);
+    final groups = <String, String>{
+      for (final m in materials.valueOrNull ?? []) m['id']: m['title']
+    };
+    final byId = <String, List<Question>>{};
+    for (final q in all) {
+      final key = groups.containsKey(q.materialId) ? q.materialId! : q.deckId;
+      (byId[key] ??= []).add(q);
+    }
+    for (final d in decks) {
+      if (byId.containsKey(d.id) || d.questionCount == 0) {
+        groups[d.id] = d.title;
+      }
+    }
+    final active = all.where((q) => q.isSuspended == 0).toList();
+    return Scaffold(
+        appBar: mainBar(context, '材料库'),
+        floatingActionButton: FloatingActionButton.extended(
+            onPressed: () => importMaterial(context),
+            icon: const Icon(Icons.add),
+            label: const Text('导入材料')),
+        body: ListView(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 100),
             children: [
-              // 图标
-              Container(
-                width: 48,
-                height: 48,
-                decoration: BoxDecoration(
-                  color: masteryColor.withValues(alpha: 0.1),
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                child: Icon(
-                  deck.sourceImage != null ? Icons.image : Icons.text_snippet,
-                  color: masteryColor,
-                  size: 24,
-                ),
-              ),
-              const SizedBox(width: 12),
-              // 标题和信息
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      deck.title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        fontSize: 16,
-                        fontWeight: FontWeight.w800,
-                        color: AppColors.textPrimary,
-                      ),
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      '${deck.questionCount} 题  ·  ${_formatDate(deck.createdAt)}',
-                      style: const TextStyle(
-                        fontSize: 13,
-                        color: AppColors.textSecondary,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              // 菜单
-              PopupMenuButton<String>(
-                icon: const Icon(Icons.more_vert, color: AppColors.textLight),
-                onSelected: (value) {
-                  if (value == 'delete') onDelete();
-                  if (value == 'manage') onManage();
-                },
-                itemBuilder: (context) => [
-                  const PopupMenuItem(
-                    value: 'manage',
-                    child: Row(
-                      children: [
-                        Icon(Icons.edit, color: AppColors.blue, size: 20),
-                        SizedBox(width: 8),
-                        Text('管理题目'),
-                      ],
-                    ),
-                  ),
-                  const PopupMenuItem(
-                    value: 'delete',
-                    child: Row(
-                      children: [
-                        Icon(Icons.delete, color: AppColors.red, size: 20),
-                        SizedBox(width: 8),
-                        Text('删除题包'),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-            ],
-          ),
-          // 掌握度进度条
-          if (deck.masteryLevel > 0) ...[
-            const SizedBox(height: 12),
-            Row(
-              children: [
+              Row(children: [
                 Expanded(
-                  child: Container(
-                    height: 8,
-                    decoration: BoxDecoration(
-                      color: AppColors.surface,
-                      borderRadius: BorderRadius.circular(4),
-                    ),
-                    child: FractionallySizedBox(
-                      alignment: Alignment.centerLeft,
-                      widthFactor: deck.masteryLevel / 100,
-                      child: Container(
-                        decoration: BoxDecoration(
-                          color: masteryColor,
-                          borderRadius: BorderRadius.circular(4),
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                Text(
-                  '${deck.masteryLevel}%',
-                  style: TextStyle(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w800,
-                    color: masteryColor,
-                  ),
-                ),
-              ],
-            ),
-          ],
-          const SizedBox(height: 12),
-          // 按钮行
-          Row(
-            children: [
-              Expanded(
-                child: ElevatedButton(
-                  onPressed: onStudy,
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: AppColors.green,
-                    foregroundColor: Colors.white,
-                    elevation: 0,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    padding: const EdgeInsets.symmetric(vertical: 12),
-                  ),
-                  child: Text(
-                    deck.masteryLevel > 0 ? '继续学习' : '开始学习',
-                    style: const TextStyle(fontWeight: FontWeight.w800),
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ],
-      ),
-    );
-  }
-
-  String _formatDate(DateTime date) {
-    return '${date.month}/${date.day}';
+                    child: TextField(
+                        decoration: const InputDecoration(
+                            hintText: '搜索材料、章节或题目',
+                            prefixIcon: Icon(Icons.search)),
+                        onChanged: (v) =>
+                            setState(() => query = v.trim().toLowerCase()))),
+                TextButton(
+                    onPressed: active.isEmpty
+                        ? null
+                        : () => practice(
+                            context, (active..shuffle()).take(5).toList()),
+                    child: const Text('随机 5 题'))
+              ]),
+              const SizedBox(height: 16),
+              if (materials.hasError) const Text('材料读取失败'),
+              for (final entry in groups.entries) ...[
+                Builder(builder: (context) {
+                  final qs = byId[entry.key] ?? <Question>[];
+                  final ids = qs.map((q) => q.deckId).toSet()..add(entry.key);
+                  final packs = decks.where((d) => ids.contains(d.id));
+                  final matches = entry.value.toLowerCase().contains(query) ||
+                      packs.any((d) => d.title.toLowerCase().contains(query));
+                  final chapters = <String, List<Question>>{};
+                  for (final q in qs) {
+                    if (matches ||
+                        '${q.chapterTitle}${q.content}'
+                            .toLowerCase()
+                            .contains(query)) {
+                      (chapters[q.chapterTitle ?? '正文'] ??= []).add(q);
+                    }
+                  }
+                  if (!matches && chapters.isEmpty) {
+                    return const SizedBox.shrink();
+                  }
+                  return Card(
+                      child: ExpansionTile(
+                          key: ValueKey(entry.key),
+                          title: Text(entry.value),
+                          subtitle: Text('${qs.length} 题'),
+                          children: [
+                        if (!packs.any((d) => d.id == entry.key))
+                          ListTile(
+                              leading: const Icon(Icons.playlist_add),
+                              title: const Text('按章补出题'),
+                              onTap: () => importMaterial(context, entry.key)),
+                        for (final d in packs)
+                          ListTile(
+                              title: Text(d.title),
+                              subtitle: Text('题包 · ${d.questionCount} 题'),
+                              trailing: IconButton(
+                                  icon: const Icon(Icons.delete_outline),
+                                  onPressed: () => remove(deck: d.id)),
+                              onTap: () => practice(
+                                  context,
+                                  active
+                                      .where((q) => q.deckId == d.id)
+                                      .toList())),
+                        for (final c in chapters.entries)
+                          ExpansionTile(title: Text(c.key), children: [
+                            for (final q in c.value)
+                              ListTile(
+                                  title: Text(q.content),
+                                  subtitle: Text(q.isSuspended == 1
+                                      ? '已移出复习'
+                                      : q.type.label),
+                                  onTap: () => practice(context, [q]),
+                                  trailing: IconButton(
+                                      icon: const Icon(Icons.delete_outline),
+                                      onPressed: () => remove(question: q.id)))
+                          ])
+                      ]));
+                })
+              ]
+            ]));
   }
 }

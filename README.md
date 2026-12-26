@@ -1,116 +1,38 @@
 # 多多学 Duoduo Learn
 
-> 多邻国风格的自定义题库学习 APP — 创建你自己的知识题包，AI 帮你拆题，游戏化打卡学习。
+> 个人自用主动回忆与 AI 结构化出题 App — 本地优先解析材料、按章省量出题、间隔复习防遗忘、腾讯云独立网关 + 电脑双周质检闭环。
 
-## 功能特色
+## 核心能力（v2.0）
 
-### 学习模式
-- **知识点模式**：按题包顺序学习，巩固特定主题
-- **随机挑战模式**：跨题包随机出题，检验综合掌握程度
+### 个人高效复习（去商业化外壳）
+- **三栏清爽结构**：`复习`（今日到期复习 + 最近材料 + 错题入口）· `材料库`（材料 → 章节 → 题目三层浏览 + 随机 5 题）· `错题本`，设置入口置于右上角
+- **真正间隔复习**：答错不再扣心停学，改为本轮末尾重练并缩短复习间隔；隔日独立答对才拉长间隔（1 → 3 → 7 → 14 → 30 天）
+- **沉浸答题与原文依据**：支持单选、判断、填空、配对、排序、问答六类题型；作答后展示原文依据短引文；填空题优先本地等价快判；问答题支持三态自评与可选 AI 点评；右上角随时标错、人工改判或移出复习（可撤销）
+- **单向接收「知行」分享**：接收微信读书划线、B 站视频链接及多张图片，进入统一可见的「待出题材料清单」
 
-### 题型支持
-- 单选题 / 多选题
-- 判断题
-- 填空题
-- 匹配题
-- 排序题
+### 结构化解析与降 Token
+- 按文件 SHA-256 指纹本地缓存结构化材料与分块，同一本书不再整本重复上传
+- **PDF**：本地解析目录与文字层、去页眉脚并按章切块；自动检出扫描/乱码/公式页，仅将用户勾选的少量难页（≤10 页）送云端识别后回写缓存
+- **DOCX / 网页 / B 站字幕 / 图片**：本地解析 DOCX 标题与表格、网页按正文分节、B 站字幕保留时间码按话题切段、图片压缩至长边 ≤1600px JPEG
+- 每次按章勾选 1–4 个块出题，强制每题返回来源块号与原文短引文并在本地核验
 
-### AI 拆题
-- 粘贴文本或分享内容到 APP，AI 自动生成题目
-- 支持 OpenAI 和 DeepSeek，按材料中的有效考点出题，材料不足时少出题
-- 拍照识别文本，一键生成题包
+### 腾讯云独立网关与电脑双周质检
+- `server/`：纯 Python 标准库独立网关，服务端托管 Google AI Studio 密钥并调用 `gemini-helium`（默认中等思考强度 `MEDIUM`），内置设备口令鉴权、预算限额、请求幂等、脱敏遥测库与独立 systemd/Caddy 部署脚本（见 [server/deploy/README.md](server/deploy/README.md)）
+- `review_tool/`：纯 Python 电脑端离线双周审查与规则盲测工具（`biweekly_review.py` + `ab_eval.py`），自动全量列出投诉/改判/异常批次并分层抽样 20 道未投诉题，人工验收新规则后再手动发布，彻底停用自动静默改规则
 
-### 游戏化系统
-- **经验值 (XP)**：答题获得 XP，升级你的学习等级
-- **连续打卡 (Streak)**：每日学习保持连续天数
-- **心数系统 (Hearts)**：答错扣心，完美通关恢复
-- **每日目标**：设定每日 XP 目标，追踪完成进度
-- **月度打卡**：月历可视化打卡记录，满 20 天获得勋章
-- **成就系统**：21 个成就徽章，覆盖连续学习、经验值、答题数、题包、完美通关、月度打卡等维度
-
-## 技术栈
-
-| 分类 | 技术 |
-|------|------|
-| 框架 | Flutter 3.x (Dart 3.x) |
-| 状态管理 | Riverpod |
-| 本地存储 | SQLite (sqflite) + SharedPreferences |
-| 网络请求 | Dio |
-| AI 服务 | OpenAI / DeepSeek Responses API |
-| 动画 | flutter_animate |
-| 字体 | Google Fonts |
-| 分享接收 | receive_sharing_intent |
-
-## 项目结构
-
-```
-lib/
-├── app.dart                    # 主应用入口 & 底部导航
-├── main.dart                   # 应用启动
-├── core/
-│   ├── constants/              # 颜色、主题常量
-│   └── providers/              # Riverpod 全局 Provider 定义
-├── data/
-│   ├── database/               # SQLite 数据库 Helper
-│   └── models/                 # 数据模型（Deck, Question, UserStats 等）
-├── features/
-│   ├── home/                   # 首页（学习路径）
-│   ├── deck/                   # 题库管理
-│   ├── learning/               # 答题界面 & 题型组件
-│   ├── ingestion/              # AI 拆题导入
-│   ├── profile/                # 个人页（统计、成就、打卡日历）
-│   └── settings/               # 设置页
-├── services/
-│   ├── gamification_service.dart  # 游戏化服务（XP、打卡、成就）
-│   ├── openai_service.dart        # AI 接口服务
-│   └── content_analyzer.dart      # 内容分析服务
-└── shared/
-    └── widgets/                # 公共 UI 组件
-```
-
-## 快速开始
-
-### 环境要求
-- Flutter 3.x
-- Dart 3.x
-- Android SDK
-- JDK 17+
-
-### 安装运行
+## 本地测试
 
 ```bash
-# 克隆仓库
-git clone https://github.com/xuanli199/duoduo.git
-cd duoduo
-
-# 安装依赖
 flutter pub get
-
-# 运行（debug 模式）
-flutter run
-
-# 构建 Release APK
-flutter build apk --release
+flutter analyze
+flutter test
+pytest server/tests review_tool/tests -v
 ```
-
-> 构建时如遇 Java Runtime 缺失，请设置 `JAVA_HOME` 环境变量指向 JDK 17。
-
-### 配置 AI 接口
-
-在 APP 设置页面中配置：
-- OpenAI 可填写兼容服务的基础地址（Chat Completions）或完整的 /responses 地址。DeepSeek 使用官方地址，图片和文档请选择 Flash。
-- API Key
-- 模型名称
 
 ## 下载
 
-前往 [Releases](https://github.com/305037991x-pixel/duoduo/releases) 页面下载最新 APK。
-
-## License
-
-MIT
+前往 [Releases](https://github.com/305037991x-pixel/duoduo/releases) 页面下载最新签名的 Release APK。
 
 ## B站字幕接入文档
 
-B站扫码登录、登录态自动续期、AI字幕获取的完整技术方案（可复用到其他项目）：
 见 [docs/bilibili-login-auth-and-subtitle.md](docs/bilibili-login-auth-and-subtitle.md)。

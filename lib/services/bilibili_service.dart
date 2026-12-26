@@ -14,7 +14,8 @@ class BiliLoginStatus {
   final bool isLogin;
   final String uname;
   final String message;
-  BiliLoginStatus({required this.isLogin, required this.uname, required this.message});
+  BiliLoginStatus(
+      {required this.isLogin, required this.uname, required this.message});
 }
 
 /// 扫码登录二维码
@@ -34,7 +35,8 @@ class BiliQrPollState {
   final int code;
   final String message;
   final bool loggedIn;
-  BiliQrPollState({required this.code, required this.message, required this.loggedIn});
+  BiliQrPollState(
+      {required this.code, required this.message, required this.loggedIn});
 }
 
 /// 字幕获取结果（只保留纯文本，不含时间轴）
@@ -46,6 +48,7 @@ class BiliSubtitleResult {
   final String upName;
   final String lang; // ai-zh / zh-CN 等
   final String langDoc; // "中文（自动生成）" 等
+  final List<Map<String, dynamic>> cues;
   final List<String> lines; // 每句字幕文本
   final String text; // 合并后的纯文本
 
@@ -58,6 +61,7 @@ class BiliSubtitleResult {
     required this.lang,
     required this.langDoc,
     required this.lines,
+    required this.cues,
     required this.text,
   });
 }
@@ -104,7 +108,8 @@ class BilibiliService {
       'User-Agent':
           'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36',
       'Referer': 'https://www.bilibili.com/',
-      if (withCookie && cookieParts.isNotEmpty) 'Cookie': cookieParts.join('; '),
+      if (withCookie && cookieParts.isNotEmpty)
+        'Cookie': cookieParts.join('; '),
     };
   }
 
@@ -127,7 +132,8 @@ class BilibiliService {
     return prefs.getString(_refreshTokenKey);
   }
 
-  Future<void> _saveCredentials({required String sessdata, String? jct, String? refreshToken}) async {
+  Future<void> _saveCredentials(
+      {required String sessdata, String? jct, String? refreshToken}) async {
     _sessdata = sessdata.trim();
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_sessdataKey, _sessdata!);
@@ -159,7 +165,8 @@ class BilibiliService {
       throw Exception('创建二维码失败：${data['code']} ${data['message']}');
     }
     final d = data['data'] as Map<String, dynamic>;
-    return BiliQrCode(qrcodeKey: d['qrcode_key'].toString(), qrUrl: d['url'].toString());
+    return BiliQrCode(
+        qrcodeKey: d['qrcode_key'].toString(), qrUrl: d['url'].toString());
   }
 
   /// 轮询扫码状态。登录成功时新 cookie 在 Set-Cookie 响应头中（data.url 参数里也有一份），
@@ -177,7 +184,8 @@ class BilibiliService {
     final d = data['data'] as Map<String, dynamic>;
     final code = (d['code'] as num?)?.toInt() ?? -1;
     if (code != BiliQrPollState.success) {
-      return BiliQrPollState(code: code, message: d['message'].toString(), loggedIn: false);
+      return BiliQrPollState(
+          code: code, message: d['message'].toString(), loggedIn: false);
     }
 
     // 登录成功：优先从 Set-Cookie 头提取，其次从 data.url 的查询参数提取
@@ -230,7 +238,10 @@ class BilibiliService {
       if (!await hasLogin()) return false;
       final jct = await _getJct();
       final refreshToken = await _getRefreshToken();
-      if (jct == null || jct.isEmpty || refreshToken == null || refreshToken.isEmpty) {
+      if (jct == null ||
+          jct.isEmpty ||
+          refreshToken == null ||
+          refreshToken.isEmpty) {
         return false; // 手动粘贴 SESSDATA 的用户没有续期材料，只能重新扫码
       }
 
@@ -254,15 +265,16 @@ class BilibiliService {
         'https://www.bilibili.com/correspond/1/$correspondPath',
         options: Options(headers: await _headers()),
       );
-      final csrfMatch =
-          RegExp(r'<div id="1-name">([^<]+)</div>').firstMatch(csrfResp.data.toString());
+      final csrfMatch = RegExp(r'<div id="1-name">([^<]+)</div>')
+          .firstMatch(csrfResp.data.toString());
       if (csrfMatch == null) return false;
       final refreshCsrf = csrfMatch.group(1)!;
 
       // 4. 刷新：旧 csrf + 旧 refresh_token -> 新 SESSDATA/bili_jct + 新 refresh_token
       final refreshResp = await _dio.post(
         'https://passport.bilibili.com/x/passport-login/web/cookie/refresh',
-        data: 'csrf=$jct&refresh_csrf=$refreshCsrf&source=main_web&refresh_token=$refreshToken',
+        data:
+            'csrf=$jct&refresh_csrf=$refreshCsrf&source=main_web&refresh_token=$refreshToken',
         options: Options(
           headers: await _headers(),
           contentType: Headers.formUrlEncodedContentType,
@@ -275,7 +287,8 @@ class BilibiliService {
       final newSessdata = _extractFromSetCookie('SESSDATA', setCookies);
       final newJct = _extractFromSetCookie('bili_jct', setCookies);
       final newRefreshToken =
-          ((refresh['data'] as Map<String, dynamic>?)?['refresh_token'] ?? '').toString();
+          ((refresh['data'] as Map<String, dynamic>?)?['refresh_token'] ?? '')
+              .toString();
       if (newSessdata == null || newSessdata.isEmpty) return false;
       await _saveCredentials(
         sessdata: newSessdata,
@@ -300,7 +313,8 @@ class BilibiliService {
 
   /// B站固定公钥 RSA-OAEP(SHA-256, MGF1-SHA256) 加密 refresh_{timestamp}，密文转小写hex
   String _generateCorrespondPath(int timestamp) {
-    final pub = RSAPublicKey(_bigIntFromBase64Url(_refreshPubKeyN), BigInt.from(65537));
+    final pub =
+        RSAPublicKey(_bigIntFromBase64Url(_refreshPubKeyN), BigInt.from(65537));
     final cipher = OAEPEncoding.withSHA256(RSAEngine());
     cipher.init(true, PublicKeyParameter<RSAPublicKey>(pub));
     final plain = Uint8List.fromList(utf8.encode('refresh_$timestamp'));
@@ -342,7 +356,8 @@ class BilibiliService {
           message: '登录有效：${d?['uname']}',
         );
       }
-      return BiliLoginStatus(isLogin: false, uname: '', message: '登录态已失效，请重新扫码');
+      return BiliLoginStatus(
+          isLogin: false, uname: '', message: '登录态已失效，请重新扫码');
     } catch (e) {
       return BiliLoginStatus(isLogin: false, uname: '', message: '验证失败：$e');
     }
@@ -367,11 +382,14 @@ class BilibiliService {
             maxRedirects: 5,
           ),
         );
-        final fromUri = RegExp(r'BV[0-9A-Za-z]{10}').firstMatch(resp.realUri.toString());
+        final fromUri =
+            RegExp(r'BV[0-9A-Za-z]{10}').firstMatch(resp.realUri.toString());
         if (fromUri != null) return fromUri.group(0);
-        final fromBody = RegExp(r'"?bvid"?\s*[:=]\s*"(BV[0-9A-Za-z]{10})"').firstMatch(resp.data.toString());
+        final fromBody = RegExp(r'"?bvid"?\s*[:=]\s*"(BV[0-9A-Za-z]{10})"')
+            .firstMatch(resp.data.toString());
         if (fromBody != null) return fromBody.group(1);
-        final fromHtml = RegExp(r'BV[0-9A-Za-z]{10}').firstMatch(resp.data.toString());
+        final fromHtml =
+            RegExp(r'BV[0-9A-Za-z]{10}').firstMatch(resp.data.toString());
         if (fromHtml != null) return fromHtml.group(0);
       } catch (_) {}
     }
@@ -391,7 +409,8 @@ class BilibiliService {
     // 1. 视频信息（含 cid、分P）
     final info = await _videoInfo(bvid);
     final title = (info['title'] ?? '').toString();
-    final upName = ((info['owner'] as Map<String, dynamic>?)?['name'] ?? '').toString();
+    final upName =
+        ((info['owner'] as Map<String, dynamic>?)?['name'] ?? '').toString();
     final pages = (info['pages'] as List?) ?? const [];
     if (pages.isEmpty) throw Exception('未获取到视频分P信息');
 
@@ -430,12 +449,14 @@ class BilibiliService {
       }
     }
 
-    // 3. 下载字幕 JSON（只取 content 文本，不要时间轴）
-    String subtitleUrl = (chosen['subtitle_url'] ?? chosen['subtile_url'] ?? '').toString();
+    // 3. 下载字幕 JSON（保留时间轴）
+    String subtitleUrl =
+        (chosen['subtitle_url'] ?? chosen['subtile_url'] ?? '').toString();
     if (subtitleUrl.isEmpty) throw Exception('字幕列表存在但字幕地址为空');
     if (subtitleUrl.startsWith('//')) subtitleUrl = 'https:$subtitleUrl';
 
     final lines = <String>[];
+    final cues = <Map<String, dynamic>>[];
     try {
       final resp = await _dio.get(
         subtitleUrl,
@@ -446,7 +467,11 @@ class BilibiliService {
         for (final item in body) {
           if (item is Map) {
             final content = (item['content'] ?? '').toString().trim();
-            if (content.isNotEmpty) lines.add(content);
+            if (content.isNotEmpty) {
+              lines.add(content);
+              cues.add(
+                  {'from': item['from'], 'to': item['to'], 'content': content});
+            }
           }
         }
       }
@@ -465,6 +490,7 @@ class BilibiliService {
       lang: (chosen['lan'] ?? '').toString(),
       langDoc: (chosen['lan_doc'] ?? '').toString(),
       lines: lines,
+      cues: cues,
       text: lines.join('\n'),
     );
 
@@ -488,7 +514,8 @@ class BilibiliService {
 
   /// 拉取字幕列表。优先 wbi 接口，失败时回退旧接口。
   /// AI 字幕必须携带 SESSDATA，否则列表通常为空。
-  Future<List<Map<String, dynamic>>> _subtitleList(String bvid, int cid, {num? aid}) async {
+  Future<List<Map<String, dynamic>>> _subtitleList(String bvid, int cid,
+      {num? aid}) async {
     final endpoints = [
       'https://api.bilibili.com/x/player/wbi/v2',
       'https://api.bilibili.com/x/player/v2',
@@ -497,7 +524,11 @@ class BilibiliService {
       try {
         final resp = await _dio.get(
           ep,
-          queryParameters: {'bvid': bvid, 'cid': cid, if (aid != null) 'aid': aid.toInt()},
+          queryParameters: {
+            'bvid': bvid,
+            'cid': cid,
+            if (aid != null) 'aid': aid.toInt()
+          },
           options: Options(headers: await _headers()),
         );
         final data = resp.data;
@@ -534,7 +565,8 @@ class BilibiliService {
       'created_at': now,
       'updated_at': now,
     };
-    await db.insert('subtitles', map, conflictAlgorithm: ConflictAlgorithm.replace);
+    await db.insert('subtitles', map,
+        conflictAlgorithm: ConflictAlgorithm.replace);
   }
 
   // ============ 字幕查询 ============
@@ -544,7 +576,8 @@ class BilibiliService {
     return db.query('subtitles', orderBy: 'updated_at DESC');
   }
 
-  Future<Map<String, Object?>?> getSubtitleByBvid(String bvid, {int page = 1}) async {
+  Future<Map<String, Object?>?> getSubtitleByBvid(String bvid,
+      {int page = 1}) async {
     final db = await _db.database;
     final maps = await db.query('subtitles',
         where: 'id = ?', whereArgs: ['${bvid}_p$page'], limit: 1);

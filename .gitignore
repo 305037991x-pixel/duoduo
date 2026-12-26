@@ -75,3 +75,8 @@ key.properties
 
 # ============ OS files ============
 Thumbs.db
+
+__pycache__/
+.pytest_cache/
+*.sqlite3
+

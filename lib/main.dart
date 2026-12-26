@@ -63,6 +63,7 @@ class DIYDuolingoApp extends StatelessWidget {
       title: '多多学',
       debugShowCheckedModeBanner: false,
       theme: AppTheme.lightTheme,
+      darkTheme: AppTheme.darkTheme,
       home: const MainApp(),
     );
   }
